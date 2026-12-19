@@ -4,6 +4,9 @@ on:
   schedule:
     - cron: '17 */6 * * *'
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/sync-upstream.yml']
 
 permissions:
   contents: write
@@ -19,7 +22,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Checkout fork
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
           fetch-depth: 0
@@ -29,10 +32,29 @@ jobs:
           set -euo pipefail
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git fetch --no-tags https://github.com/twobirdsfly/Hentai-Park.git refs/heads/main:refs/remotes/upstream/main
-          if git merge-base --is-ancestor refs/remotes/upstream/main HEAD; then
+          upstream=refs/remotes/upstream/main
+          git fetch --no-tags https://github.com/twobirdsfly/Hentai-Park.git "refs/heads/main:$upstream"
+          if git merge-base --is-ancestor "$upstream" HEAD; then
             echo 'Already up to date.'
             exit 0
           fi
-          git merge --no-edit refs/remotes/upstream/main
+
+          # Stage the merge before committing so the fork keeps its reviewed workflows.
+          if ! git merge --no-ff --no-commit "$upstream"; then
+            # Only conflicts inside the workflow directory can be resolved automatically.
+            if [[ -z "$(git diff --name-only --diff-filter=U -- .github/workflows)" ]]; then
+              exit 1
+            fi
+          fi
+          if ! git diff --cached --quiet HEAD -- .github/workflows; then
+            echo '::warning::Upstream workflow changes need manual review. Keeping fork workflows.'
+            git diff --name-status --no-renames HEAD..."$upstream" -- .github/workflows
+            git restore --source=HEAD --staged --worktree -- .github/workflows
+          fi
+          if [[ -n "$(git ls-files --unmerged)" ]]; then
+            echo '::error::Unresolved conflicts outside .github/workflows. No changes pushed.'
+            exit 1
+          fi
+          git diff --cached --exit-code HEAD -- .github/workflows
+          git commit --no-edit
           git push origin HEAD:refs/heads/main
