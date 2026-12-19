@@ -17,11 +17,49 @@ import androidx.webkit.CookieManagerCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import kotlinx.coroutines.*
+import org.json.JSONArray
 import org.json.JSONObject
 import uniffi.park_ffi.SiteDocumentSession
 import java.io.ByteArrayInputStream
 import java.net.URI
 import kotlin.coroutines.resume
+
+internal fun isLoginChallenge(status: Int, headers: Map<String, String>?): Boolean =
+    status in setOf(403, 429, 503) && headers?.any { (name, value) ->
+        name.equals("cf-mitigated", ignoreCase = true) && value.trim().equals("challenge", ignoreCase = true)
+    } == true
+
+// HTTP 错误回调可能早于 onPageStarted。只有同一文档的下一次主请求才能清除验证状态。
+internal class LoginChallenges {
+    private val pending = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    fun requested(url: String) { pending.remove(url.substringBefore('#')) }
+    fun challenged(url: String) { pending.add(url.substringBefore('#')) }
+    fun blocked(url: String) = url.substringBefore('#') in pending
+}
+
+// The page may navigate between the native origin check and script execution.
+internal suspend fun WebView.loginStorage(address: String, keys: List<String>): Map<String, String> {
+    val origin = "https://" + requireNotNull(URI(address).host).lowercase()
+    val script = """
+        (() => {
+            if (location.origin !== ${JSONObject.quote(origin)}) return null;
+            return ${JSONArray(keys)}.map(key => {
+                const value = localStorage.getItem(key);
+                return value && value.length <= 262144 ? value : null;
+            });
+        })()
+    """.trimIndent()
+    val result = suspendCancellableCoroutine<String?> { cont ->
+        evaluateJavascript(script) { if (cont.isActive) cont.resume(it) }
+    }
+    if (url != address || result == null || result == "null") return emptyMap()
+    val rows = JSONArray(result)
+    return buildMap {
+        keys.forEachIndexed { index, key ->
+            (rows.opt(index) as? String)?.takeIf { it.isNotBlank() }?.let { put(key, it) }
+        }
+    }
+}
 
 internal fun WebView.siteSessionCookies(address: String): List<String> {
     val host = requireNotNull(URI(address).host)
@@ -48,6 +86,7 @@ internal fun SiteDocumentPage(source:String,site:JSONObject,address:String,login
     var failure by remember {mutableStateOf(false)}
     var loaded by remember {mutableStateOf(false)}
     var checking by remember {mutableStateOf(false)}
+    var hasRequestHeaders by remember { mutableStateOf(false) }
     var notice by remember {mutableStateOf<String?>(null)}
     var main by remember {mutableStateOf<WebView?>(null)}
     var popup by remember {mutableStateOf<WebView?>(null)}
@@ -66,7 +105,7 @@ internal fun SiteDocumentPage(source:String,site:JSONObject,address:String,login
         try {
             sourceCall(context,prefs.proxy){s,r->acquired=s.siteDocument(source,address,login,r)}
             val grant=requireNotNull(acquired);session=grant
-            while(grant.active()){delay(350)}
+            while(grant.active() || checking){delay(350)}
             failure=true
         } catch(e:CancellationException){throw e}
         catch(_:Exception){failure=true}
@@ -106,14 +145,22 @@ internal fun SiteDocumentPage(source:String,site:JSONObject,address:String,login
         WebViewCompat.getProfile(view).cookieManager.setAcceptThirdPartyCookies(view,false)
         view.setDownloadListener{_,_,_,_,_->}
         view.webViewClient=object:WebViewClient(){
+            private val challenges = LoginChallenges()
+
             override fun shouldOverrideUrlLoading(v:WebView,req:WebResourceRequest):Boolean {
                 val raw=req.url.toString()
-                if(permitted(raw))return false
+                if (req.isForMainFrame && req.isRedirect && hasRequestHeaders &&
+                    !req.url.host.equals(Uri.parse(address).host, true)) return true
+                if(permitted(raw) || (!req.isForMainFrame && isCloudflareChallengeResource(raw)))return false
                 if(!login && req.isForMainFrame && req.hasGesture() && webAddress(raw)!=null) external=raw
                 return true
             }
             override fun shouldInterceptRequest(v:WebView,req:WebResourceRequest):WebResourceResponse? {
-                if(runCatching {permitted(req.url.toString())}.getOrDefault(false)) return null
+                val raw = req.url.toString()
+                if (req.isForMainFrame) challenges.requested(raw)
+                val allowResource = runCatching { permitted(raw) }.getOrDefault(false) ||
+                    (!req.isForMainFrame && isCloudflareChallengeResource(raw))
+                if(allowResource) return null
                 return WebResourceResponse("text/plain","utf-8",403,"Blocked",emptyMap(),ByteArrayInputStream(byteArrayOf()))
             }
             override fun onPageStarted(v:WebView,url:String,icon:Bitmap?){
@@ -123,7 +170,7 @@ internal fun SiteDocumentPage(source:String,site:JSONObject,address:String,login
                 if(child || popup==null){loaded=false;failure=false;page=url;notice=null}
             }
             override fun onPageFinished(v:WebView,url:String){
-                if(v.url!=url || !permitted(url))return
+                if(challenges.blocked(url) || v.url!=url || !permitted(url))return
                 if (!child && !parentFailed) parentReady=true
                 if ((child || popup==null) && !failure) {page=url;loaded=true}
             }
@@ -132,7 +179,15 @@ internal fun SiteDocumentPage(source:String,site:JSONObject,address:String,login
                 if (child || popup==null) { failure=true;loaded=false }
             }
             override fun onReceivedError(v:WebView,req:WebResourceRequest,e:WebResourceError){if(req.isForMainFrame)pageFailed()}
-            override fun onReceivedHttpError(v:WebView,req:WebResourceRequest,r:WebResourceResponse){if(req.isForMainFrame)pageFailed()}
+            override fun onReceivedHttpError(v:WebView,req:WebResourceRequest,r:WebResourceResponse){
+                if (!req.isForMainFrame) return
+                // Keep an interactive challenge visible, without accepting it as a completed login.
+                if (login && permitted(req.url.toString()) && isLoginChallenge(r.statusCode, r.responseHeaders)) {
+                    challenges.challenged(req.url.toString())
+                    if (!child) parentReady = false
+                    if (child || popup == null) loaded = false
+                } else pageFailed()
+            }
             override fun onRenderProcessGone(v:WebView,detail:RenderProcessGoneDetail):Boolean{pageFailed();return true}
         }
         view.webChromeClient=object:WebChromeClient(){
@@ -150,17 +205,21 @@ internal fun SiteDocumentPage(source:String,site:JSONObject,address:String,login
             override fun onCloseWindow(v:WebView){if(v===popup)closePopup()}
         }
     }
-    LaunchedEffect(main,grant){
+    LaunchedEffect(main,grant,prefs.proxy){
         val view=main ?: return@LaunchedEffect
         val current=grant ?: return@LaunchedEffect
         try {
+            check(withContext(Dispatchers.IO) { WebViewProxy.apply(prefs.proxy) })
+            current.userAgent()?.let { view.settings.userAgentString = it }
             val manager=WebViewCompat.getProfile(view).cookieManager
             val rows=withContext(Dispatchers.IO){current.forWebview()}
             for(row in rows){
                 val ok=suspendCancellableCoroutine<Boolean>{ cont->manager.setCookie(row.address,row.header){if(cont.isActive)cont.resume(it)} }
                 check(ok)
             }
-            if(current.active())view.loadUrl(address)
+            val headers = current.requestHeaders()
+            hasRequestHeaders = headers.isNotEmpty()
+            if(current.active())view.loadUrl(address, headers)
         } catch(e:CancellationException){throw e}
         catch(_:Exception){failure=true}
     }
@@ -169,17 +228,26 @@ internal fun SiteDocumentPage(source:String,site:JSONObject,address:String,login
         val current=grant ?: return
         val actual=view.url ?: return
         if(checking || !loaded || failure || !siteUrl(actual))return
-        fun stillActive() = (popup ?: main)===view && view.url==actual && loaded && !failure && current.active()
+        fun samePage() = session === current && (popup ?: main) === view && view.url == actual && loaded && !failure
+        fun stillActive() = samePage() && current.active()
         checking=true;notice=null
         scope.launch {
             try {
+                val keys = current.loginStorageKeys(actual)
+                // A popup closing is not an explicit login confirmation.
+                if (keys.isNotEmpty() && !reportFailure) return@launch
+                val values = if (keys.isEmpty()) emptyMap() else view.loginStorage(actual, keys)
+                if (!stillActive()) return@launch
                 val cookieInfo=view.siteSessionCookies(actual)
+                val userAgent = view.settings.userAgentString
                 if(!stillActive())return@launch
-                val status=sourceCall(context,prefs.proxy){s,r->
-                    current.finishLogin(actual,cookieInfo)
-                    s.siteAccount(source,r)
+                val loggedIn=sourceCall(context,prefs.proxy){s,r->
+                    current.finishVerification(actual, cookieInfo, userAgent)
+                    HomeSnapshots.invalidate(context, source)
+                    if (keys.isEmpty()) s.siteAccount(source,r).loggedIn
+                    else current.confirmWebLogin(actual, values, r)
                 }
-                if(stillActive() && status.loggedIn)completed()
+                if (loggedIn && samePage() && (keys.isNotEmpty() || current.active())) completed()
                 else if(reportFailure && stillActive()) notice="尚未识别到登录，请确认网页显示账号后点击完成；如有验证提示，请先完成验证"
             } catch(e:CancellationException){throw e}
             catch(_:Exception){if(reportFailure && stillActive())notice="站点加载失败，请重试"}
@@ -201,8 +269,8 @@ internal fun SiteDocumentPage(source:String,site:JSONObject,address:String,login
         Surface(Modifier.fillMaxSize()){
             Column(Modifier.fillMaxSize().safeDrawingPadding()){
                 Row {
-                    TextButton(onClick=::navigateBack){Text(prefs.tr("返回"))}
-                    TextButton(enabled=!checking && supported,onClick={if(failure)attempt++ else (popup ?: main)?.reload()}){Text(prefs.tr("刷新"))}
+                    ParkBackButton(prefs, onClick = ::navigateBack)
+                    ParkTool(prefs.tr("刷新"), R.drawable.refresh_action, enabled = !checking && supported) { if(failure)attempt++ else (popup ?: main)?.reload() }
                     if(login)TextButton(enabled=loaded && !checking && !failure && siteUrl(page),onClick={checkLogin()}){Text(prefs.tr("完成"))}
                     else TextButton(enabled=loaded,onClick={external=page}){Text(prefs.tr("在浏览器中打开"))}
                 }

@@ -1,4 +1,4 @@
-import { useContext, useEffect, useState } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { EmptyState, SegmentedTabs, StatusMessage, confirmAction } from '@hentai-park/design-system';
 import { workIdentityKey } from '@hentai-park/domain-model';
 import { allPages, api, historyScopeKey, request, type ApiWork, type LibraryEntry } from '../api.js';
@@ -6,6 +6,7 @@ import { CategoryCatalog, SourceNames, identityMatches, navigateClick } from '..
 import { categoryLabels, domainOrder } from '../browse-ui.js';
 import { CategoryEditor } from '../collection-controls.js';
 import { CoverImage } from '../cover-image.js';
+import {AuthorShelf} from '../author-playlists.js';
 import { LibraryManagement } from '../data-controls.js';
 import { t } from '../i18n.js';
 import { LibraryBatch } from '../library-batch.js';
@@ -35,6 +36,15 @@ export function LibraryPage({
   const version = useServerVersion();
   const [checking, setChecking] = useState(false);
   const [checkMessage, setCheckMessage] = useState('');
+  const activeCheck = useRef<AbortController | null>(null);
+  useEffect(() => {
+    setChecking(false);
+    setCheckMessage('');
+    return () => {
+      activeCheck.current?.abort();
+      activeCheck.current = null;
+    };
+  }, [category, view]);
 
   const state = useAsync(
     async (signal) => {
@@ -56,19 +66,30 @@ export function LibraryPage({
   const sourceState = useAsync(() => allPages(api.sources), [version]);
 
   const checkUpdates = async () => {
+    if (activeCheck.current) {
+      activeCheck.current.abort();
+      return;
+    }
+    const current = new AbortController();
+    activeCheck.current = current;
     setChecking(true);
     setCheckMessage('');
     try {
       const result = await request<{ checked: number; updated: number; failed?: number }>('/api/v1/library/check-updates', {
         method: 'POST',
         body: JSON.stringify(category ? { category } : {}),
+        signal: current.signal,
       });
+      if (activeCheck.current !== current) return;
       setCheckMessage(`${t('检查完成')} · ${result.checked} / +${result.updated}`);
-      window.dispatchEvent(new Event('hp:invalidate'));
     } catch (reason) {
-      setCheckMessage(errorMessage(reason));
+      if (activeCheck.current === current) setCheckMessage(current.signal.aborted ? t('已取消') : errorMessage(reason));
     } finally {
-      setChecking(false);
+      if (activeCheck.current === current) {
+        activeCheck.current = null;
+        setChecking(false);
+        window.dispatchEvent(new Event('hp:invalidate'));
+      }
     }
   };
 
@@ -93,65 +114,130 @@ export function LibraryPage({
     return (view === 'history' || view === 'continue' ? '/history' : '/library') + (next.size ? '?' + next.toString() : '');
   };
 
-  const byKey = new Map((data?.works ?? []).map((work) => [workIdentityKey({ source: work.source, id: work.workId }), work]));
-  const matches = (item: { source: string; workId: string; workTitle?: string | null }) =>
-    !filter ||
-    [item.source, item.workId, item.workTitle ?? byKey.get(workIdentityKey({ source: item.source, id: item.workId }))?.title ?? '']
-      .join(' ')
-      .toLocaleLowerCase()
-      .includes(filter.toLocaleLowerCase());
+  const byKey = useMemo(
+    () => new Map((data?.works ?? []).map((work) => [workIdentityKey({ source: work.source, id: work.workId }), work])),
+    [data?.works],
+  );
+  const historyByWorkKey = useMemo(() => {
+    const map = new Map<string, NonNullable<typeof data>['history']>();
+    for (const row of data?.history ?? []) {
+      const key = workIdentityKey({ source: row.source, id: row.workId });
+      const list = map.get(key);
+      if (list) list.push(row);
+      else map.set(key, [row]);
+    }
+    return map;
+  }, [data?.history]);
+  const completedDownloadWorkKeys = useMemo(() => {
+    const set = new Set<string>();
+    if (!p.libraryFilterDownloaded) return set;
+    for (const row of Object.values(shared.downloads)) {
+      if (row.status !== 'completed') continue;
+      try {
+        const parts = JSON.parse(row.key.replace(/^download:/, ''));
+        if (typeof parts[0] === 'string' && typeof parts[1] === 'string') {
+          set.add(workIdentityKey({ source: parts[0], id: parts[1] }));
+        }
+      } catch {
+        /* Ignore malformed download keys */
+      }
+    }
+    return set;
+  }, [shared.downloads, p.libraryFilterDownloaded]);
 
+  const lowerFilter = filter.toLocaleLowerCase();
+  const matches = useCallback(
+    (item: { source: string; workId: string; workTitle?: string | null }) =>
+      !lowerFilter ||
+      [item.source, item.workId, item.workTitle ?? byKey.get(workIdentityKey({ source: item.source, id: item.workId }))?.title ?? '']
+        .join(' ')
+        .toLocaleLowerCase()
+        .includes(lowerFilter),
+    [lowerFilter, byKey],
+  );
   const sourceFilter = Array.isArray(p.libraryFilterSources) ? (p.libraryFilterSources as string[]) : [];
-  const extraMatch = (item: { source: string; workId: string }) => {
-    const work = byKey.get(workIdentityKey({ source: item.source, id: item.workId }));
-    const hist = (data?.history ?? []).filter((row) => row.source === item.source && row.workId === item.workId);
-    return (
-      (!sourceFilter.length || sourceFilter.includes(item.source)) &&
-      (p.libraryFilterKind === 'all' || work?.mediaKind === p.libraryFilterKind) &&
-      (!p.libraryFilterDownloaded ||
-        Object.values(shared.downloads).some((row) => identityMatches(row.key, item.source, item.workId) && row.status === 'completed')) &&
-      (!p.libraryFilterUnread ||
-        (work?.unreadCount != null ? work.unreadCount > 0 : !hist.length || hist.some((row) => row.readState !== 'read')))
-    );
-  };
+  const sourceFilterSet = useMemo(() => (sourceFilter.length ? new Set(sourceFilter) : undefined), [p.libraryFilterSources]);
 
-  const sortValue = (item: LibraryEntry) => {
-    const work = byKey.get(workIdentityKey({ source: item.source, id: item.workId }));
-    return sort === 'title'
-      ? work?.title ?? item.workId
-      : sort === 'read'
-        ? (data?.history ?? []).find((row) => row.source === item.source && row.workId === item.workId)?.updatedAt ?? ''
-        : sort === 'updated'
-          ? work?.contentUpdatedAt ?? item.updatedAt
-          : item.favoritedAt ?? item.updatedAt;
-  };
+  const allRows = useMemo(() => {
+    if (historyMode) return [];
+    const extraMatch = (item: { source: string; workId: string }) => {
+      const key = workIdentityKey({ source: item.source, id: item.workId });
+      const work = byKey.get(key);
+      const hist = historyByWorkKey.get(key) ?? [];
+      return (
+        (!sourceFilterSet || sourceFilterSet.has(item.source)) &&
+        (p.libraryFilterKind === 'all' || work?.mediaKind === p.libraryFilterKind) &&
+        (!p.libraryFilterDownloaded || completedDownloadWorkKeys.has(key)) &&
+        (!p.libraryFilterUnread ||
+          (work?.unreadCount != null ? work.unreadCount > 0 : !hist.length || hist.some((row) => row.readState !== 'read')))
+      );
+    };
+    const sortValue = (item: LibraryEntry) => {
+      const key = workIdentityKey({ source: item.source, id: item.workId });
+      const work = byKey.get(key);
+      return sort === 'title'
+        ? work?.title ?? item.workId
+        : sort === 'read'
+          ? historyByWorkKey.get(key)?.[0]?.updatedAt ?? ''
+          : sort === 'updated'
+            ? work?.contentUpdatedAt ?? item.updatedAt
+            : item.favoritedAt ?? item.updatedAt;
+    };
+    return (data?.library ?? [])
+      .filter((item) => item.favorite && (!category || item.categoryIds.includes(category)))
+      .filter(matches)
+      .filter(extraMatch)
+      .filter((item) => view !== 'recent' || Boolean(byKey.get(workIdentityKey({ source: item.source, id: item.workId }))?.contentUpdatedAt))
+      .sort((a, b) => (ascending ? 1 : -1) * sortValue(a).localeCompare(sortValue(b)));
+  }, [
+    historyMode,
+    data?.library,
+    category,
+    matches,
+    byKey,
+    historyByWorkKey,
+    sourceFilterSet,
+    p.libraryFilterKind,
+    p.libraryFilterDownloaded,
+    completedDownloadWorkKeys,
+    p.libraryFilterUnread,
+    view,
+    sort,
+    ascending,
+  ]);
 
-  const allRows = (data?.library ?? [])
-    .filter((item) => item.favorite && (!category || item.categoryIds.includes(category)))
-    .filter(matches)
-    .filter(extraMatch)
-    .filter((item) => view !== 'recent' || Boolean(byKey.get(workIdentityKey({ source: item.source, id: item.workId }))?.contentUpdatedAt))
-    .sort((a, b) => (ascending ? 1 : -1) * sortValue(a).localeCompare(sortValue(b)));
+  const rows = useMemo(() => allRows.slice((page - 1) * pageSize, page * pageSize), [allRows, page, pageSize]);
+  const works = useMemo(
+    () =>
+      rows
+        .map((item) => byKey.get(workIdentityKey({ source: item.source, id: item.workId })))
+        .filter((item): item is ApiWork => Boolean(item)),
+    [rows, byKey],
+  );
+  const unavailable = useMemo(
+    () => rows.filter((item) => !byKey.has(workIdentityKey({ source: item.source, id: item.workId }))),
+    [rows, byKey],
+  );
+  const categories = useMemo(
+    () => [...new Set((data?.library ?? []).flatMap((item) => item.categoryIds))].sort(),
+    [data?.library],
+  );
 
-  const rows = allRows.slice((page - 1) * pageSize, page * pageSize);
-  const works = rows
-    .map((item) => byKey.get(workIdentityKey({ source: item.source, id: item.workId })))
-    .filter((item): item is ApiWork => Boolean(item));
-  const unavailable = rows.filter((item) => !byKey.has(workIdentityKey({ source: item.source, id: item.workId })));
-  const categories = [...new Set((data?.library ?? []).flatMap((item) => item.categoryIds))].sort();
-
-  const history = (data?.history ?? [])
-    .filter((item) => !historySource || item.source === historySource)
-    .filter(matches)
-    .filter((item) => view !== 'continue' || (item.readState !== 'read' && (item.pageCount == null || item.page == null || item.page + 1 < item.pageCount)))
-    .sort((a, b) =>
-      sort === 'title'
-        ? (a.workTitle ?? byKey.get(workIdentityKey({ source: a.source, id: a.workId }))?.title ?? a.workId).localeCompare(
-            b.workTitle ?? byKey.get(workIdentityKey({ source: b.source, id: b.workId }))?.title ?? b.workId,
-            'zh-CN',
-          )
-        : (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''),
-    );
+  const history = useMemo(() => {
+    if (!historyMode) return [];
+    return (data?.history ?? [])
+      .filter((item) => !historySource || item.source === historySource)
+      .filter(matches)
+      .filter((item) => view !== 'continue' || (item.readState !== 'read' && (item.pageCount == null || item.page == null || item.page + 1 < item.pageCount)))
+      .sort((a, b) =>
+        sort === 'title'
+          ? (a.workTitle ?? byKey.get(workIdentityKey({ source: a.source, id: a.workId }))?.title ?? a.workId).localeCompare(
+              b.workTitle ?? byKey.get(workIdentityKey({ source: b.source, id: b.workId }))?.title ?? b.workId,
+              'zh-CN',
+            )
+          : (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''),
+      );
+  }, [historyMode, data?.history, historySource, matches, byKey, view, sort]);
 
   const total = historyMode ? history.length : view === 'recent' ? updatesFeed.data?.items.length ?? 0 : allRows.length;
 
@@ -309,6 +395,7 @@ export function LibraryPage({
         </div>
       ) : null}
 
+      {!historyMode && <AuthorShelf/>}
       {!historyMode && <details className="browse-tools">
         <summary>{t('分类与历史管理')}</summary>
         <LibraryManagement />
@@ -325,8 +412,8 @@ export function LibraryPage({
               { value: 'recent', label: t('更新'), badge: updatesFeed.data?.items.length || undefined },
             ]}
           />
-          <button className="chip" disabled={checking} onClick={() => void checkUpdates()}>
-            {checking ? t('正在检查收藏更新') : t('检查收藏更新')}
+          <button className="chip" onClick={() => void checkUpdates()}>
+            {checking ? t('取消') : t('检查收藏更新')}
           </button>
         </div>
       ) : (

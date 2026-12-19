@@ -114,6 +114,8 @@ Implement `reverseSearch(image)` to receive a re-encoded PNG only after the user
 
 The first view shows up to 20 candidates. `reverseSearchMore(continuation)` resolves the remaining matches on demand. Keep continuation data in memory for this query. For browser uploads, `reverseSearchResult(page)` parses the result in the same site session. Only declared HTTPS domains on port 443 are allowed. Never persist uploaded images, responses or credentials, or write them to logs.
 
+Android and Windows may pass `{batchSize: 20}` as the second argument. Return cumulative `{matches, continuation}` in the original order, then the complete array for the last batch or when the second argument is absent. Mark service-provided redirect links with `indirect: true`. Their destinations are unverified.
+
 ```js
 return { browser: {
   url: 'https://example.org/',
@@ -162,6 +164,8 @@ Sources that allow anonymous access but require login for recommendations declar
 ### Options
 
 The client reserves `siteUserAgent`, `siteRequestHeaders`, and `siteCookieImport`. Plugins do not declare these site settings and cannot read them through `this.config`.
+
+Android browser requests apply supported custom site headers and reject automatic redirects to prevent header leakage to other origins. Headers forbidden by the browser cause a configuration error. Site windows attach these headers to the initial navigation only and block cross-host redirects when custom headers are present.
 
 `feeds[].options`, `searchFilters` and `settings` share one format:
 
@@ -225,12 +229,10 @@ async filterOptions({scope, feed, filter, keyword, values}) {
 
   Automatic fallback excludes `followRedirects: false`, `connectAddress`, and unclassified network errors. Browser GET/HEAD requests without a body make at most three ordinary attempts, plus at most one extra read after verification, recovering only connection failures or HTTP 408, 500, 502, 503, and 504; 429 and timeouts are not replayed. Each logical request allows at most one verification navigation across all attempts. Startup, requests, document reads, and disposal have bounded waits. Reads with custom API headers use actual `fetch()` rather than a navigation result. Reused HTML preserves its error status; `responseType: 'base64'` returns base64 of the original bytes.
 
+  Use `document: true` for public same-origin HTML pages. In `auto` or `browser` mode, Windows can load a text GET over HTTPS port 443 in an isolated document with scripts disabled. The request must allow redirects and omit custom headers, a body and a connection address override. Other hosts retain their existing behavior. This option grants no additional domain or post-verification replay permissions.
+
 - `network.vpnHint: true`: declare it for sites that may need a VPN or proxy in mainland China; waits over 8 seconds and failures then mention "may need a VPN or proxy". Don't blame every error on the VPN.
-- `network.confirmation: { selector, readySelector, requiredCookies, auto: { clickSelector, checkSelector?, birthDate? }, message }`: Declares a site age gate. `selector` matches the dialog, `auto.clickSelector` its unique confirmation button, `readySelector` accessible content, and `requiredCookies` the cookie names required after confirmation. Only after the user confirms adulthood at the app entrance does the hidden browser simulate a click, then check that the gate disappears, content appears, cookies exist and navigation settles. Incomplete or unmatched rules and failed automatic confirmation allow retry. When the error provides a site verification URL, users can open it, handle the page manually and explicitly tap Done. Source-domain and cookie-partition restrictions still apply; operation notifications never replay the original action automatically. This declaration is only for age gates, not login, payment or posting.
-
-`auto.birthDate` declares either `{dateSelector}` or `{yearSelector, monthSelector, daySelector}`. Only after local adult confirmation, and only when the date fields and button are unique within one same-origin age form with no other submittable inputs, the framework submits the fixed date 1999-12-31. It does nothing on a mismatch and does not read a real birthday.
-
-Optional `auto.checkSelector` checks one unique checkbox inside the age gate. Questionnaire gates may declare `auto.questionnaire: {rowSelector, submitSelector, answers: [{question, answer}]}`. Submit automatically only after adulthood is confirmed in the app, every question and complete answer matches exactly, all questions share one form and the submit button is unique. Never guess or submit unknown or ambiguous questions, or fill login or other forms.
+- `network.confirmation` · `selector`, `readySelector`, `requiredCookies`, `message` — Android and Windows check the gate, content and required cookies. After the user confirms adulthood, the isolated page may run declared same-origin confirmation actions. The site remains available for manual interaction. A stable document and URL for at least 500 ms allow one retry of the original read. A cross-origin redirect, expired session or cancellation prevents replay.
 - Network errors carry safe `diagnostics` fields `host`, `transport` and `reason`, distinguishing TLS certificates, handshakes, DNS, connections and timeouts; automatic logs record only these allowed fields. `reason: 'TLS_HANDSHAKE_TERMINATED'` only means the native `HandshakeException.message` is exactly `Connection terminated during handshake` (the connection dropped before the handshake completed, not a certificate failure); only HTTPS GET/HEAD requests without a body retry once on it, and nothing else is retried.
 
 ### Images
@@ -348,6 +350,10 @@ Implement `searchSuggestions(keyword, context = {})` to export `capabilities.sea
 
 `interaction(workId, {type, value}) → [{type, value, canUnset?}]` · `type: like | favorite | rating`
 
+- `favorites({folder?, page, cursor?}) → {items, hasNext, cursor?}` Pages through the current account’s favorites. Omit the folder to list all favorites.
+- `favoriteFolders() → [{id, name}]` Returns folder names and string IDs.
+- `favoriteTarget: true` · `interaction(workId, {type: 'favorite', value: true, folder})` Declare this with the interaction method to select a folder. Return the same `folder` in the favorite state after server verification.
+
 `detail.relatedSections` groups recommendations by their actual relationship. `related(workId, {page, cursor})` returns a `WorkPage`; omit credentials from cursors. Use `resolveLink(id)` only for a declared site share link and return the canonical work ID.
 
 ### Lists: `feed` / `search`
@@ -445,6 +451,8 @@ async textChapter(id, chapterId) {
 ### Online games: `onlineGame`
 
 Online game plugins declare `type: 'game', category: 'onlineGame'`; works set `mediaKind: 'game'`. On play, `onlineGame(workId)` returns `{kind: 'html', url, storageId?}`; Flash returns `{kind: 'flash', url, player, storageId?}`, with a SWF URL and a Ruffle script on the same host. URLs must use HTTPS on port 443 without credentials. `storageId` is the stable site-specific game identity, falling back to workId, and must not contain credentials.
+
+On Web, the optional `resourceDomains` array can list up to 32 domains for game subresources. The existing navigation permissions still apply to the main document and iframes.
 
 
 ### Games: `gameResources` / `resolveGameResource`
@@ -774,3 +782,5 @@ Read form actions, hidden fields, pagination and redirects from the site without
 ## Tavern
 
 A tavern source declares `type: 'tavern', category: 'tavern'` and returns list items with `mediaKind: 'tavern'` and `tavernKind: 'character' | 'lorebook'`. Implementing `tavernAsset(id)` exports that capability. Return a complete JSON object as `{kind, format: 'json', data}`, or a PNG containing standard card metadata as `{kind: 'character', format: 'png', url}`. The URL and every redirect must use credential-free public HTTPS within declared domains; the limit is 12 MiB. Do not return a cover-only image or execute external scripts.
+
+Clients using the shared Rust service and the Web server also accept character cards as `{kind: 'character', format: 'charx', url}`. They read the root `card.json` and save it as a JSON character card. The archive is streamed to a temporary file with a 192 MiB limit. The extracted card is limited to 12 MiB.
