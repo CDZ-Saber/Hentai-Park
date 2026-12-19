@@ -17,6 +17,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 import org.json.JSONObject
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -64,13 +65,27 @@ internal object PlayerProfiles {
 private suspend fun WebView.mediaState(operation: String): String? {
     val script = """
         (() => {
+          function collect(root, out) {
+            for (const el of root.querySelectorAll('video,audio')) out.push(el);
+            if (!out.some(el => el.readyState > 0)) {
+              for (const el of root.querySelectorAll('*')) {
+                if (el.shadowRoot) collect(el.shadowRoot, out);
+              }
+            }
+          }
           function visit(w) {
             try {
-              const m = w.document.querySelector('video,audio');
-              if (m) { $operation }
+              const list = [];
+              collect(w.document, list);
+              list.sort((a, b) => Number(b.readyState > 0) - Number(a.readyState > 0) ||
+                Number(!b.paused) - Number(!a.paused));
+              for (const m of list) {
+                const value = (() => { $operation })();
+                if (value != null && value !== false) return value;
+              }
               for (let i = 0; i < w.frames.length; i++) {
                 const value = visit(w.frames[i]);
-                if (value != null) return value;
+                if (value != null && value !== false) return value;
               }
             } catch (_) {}
             return null;
@@ -96,7 +111,7 @@ private const val pauseDocumentMedia = """
 """
 
 @Composable
-internal fun WebVideo(target: WebPlayback, savedPosition: Double?, savedPaused: Boolean,
+internal fun WebVideo(target: WebPlayback, source: String, prefs: ReaderPreferences, savedPosition: Double?, savedPaused: Boolean,
                       onPosition: (Double, Boolean) -> Unit, onFullscreen: (Boolean) -> Unit, onFailure: (String) -> Unit) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val active = remember(target) { AtomicBoolean(true) }
@@ -116,6 +131,30 @@ internal fun WebVideo(target: WebPlayback, savedPosition: Double?, savedPaused: 
     var document by remember(target) { mutableIntStateOf(0) }
     var backgroundDocument by remember(target) { mutableIntStateOf(-1) }
     var initialized by remember(target) { mutableStateOf(false) }
+    val context = LocalContext.current
+    LaunchedEffect(browser, document, source, prefs.confirmed) {
+        val view = browser ?: return@LaunchedEffect
+        val address = view.url ?: return@LaunchedEffect
+        val observedDocument = document
+        if (!prefs.confirmed || observedDocument == 0) return@LaunchedEffect
+        val manifest = try {
+            JSONObject(sourceCall(context, prefs.proxy) { service, request -> service.sourceManifest(source, request) })
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+          catch (_: Exception) { return@LaunchedEffect }
+        val uri = runCatching { android.net.Uri.parse(address) }.getOrNull() ?: return@LaunchedEffect
+        val host = uri.host ?: return@LaunchedEffect
+        val domains = manifest.optJSONArray("domains") ?: return@LaunchedEffect
+        if (!uri.scheme.equals("https", true) || (uri.port != -1 && uri.port != 443) ||
+            (0 until domains.length()).none { i ->
+                val domain = domains.optString(i).trim('.').lowercase()
+                domain.isNotEmpty() && (host.equals(domain, true) || host.endsWith(".$domain", true))
+            }) return@LaunchedEffect
+        val confirmation = manifest.optJSONObject("network")?.optJSONObject("confirmation") ?: return@LaunchedEffect
+        if (!active.get() || view.url != address) return@LaunchedEffect
+        runDeclarativeConfirmation(view, address, confirmation, Handler(Looper.getMainLooper()),
+            { !active.get() || view.url != address || document != observedDocument || !prefs.confirmed },
+            timeoutMs = 15_000L, documentGeneration = { document.toLong() }) { _ -> }
+    }
     var fullscreenView by remember { mutableStateOf<View?>(null) }
     var fullscreenCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
     val fullscreenChanged by rememberUpdatedState(onFullscreen)
@@ -145,15 +184,23 @@ internal fun WebVideo(target: WebPlayback, savedPosition: Double?, savedPaused: 
             view.evaluateMediaScript(pauseDocumentMedia)
             backgroundDocument = -1
         }
+        var requestedPlayback = false
         while (true) {
             // 网页可在加载结束后才添加播放器。恢复成功前不以空时间轴覆盖已有位置。
             if (!initialized && savedPosition != null && savedPosition.isFinite() && savedPosition >= 0) {
                 val status = view.mediaState("""
-                    if (!m.readyState || w.document.hidden) return false;
+                    if (w.document.hidden) return false;
+                    // 部分网页禁用预加载。仅恢复此前正在播放的媒体，当前文档最多请求一次。
+                    if (!m.readyState) {
+                      if ($savedPaused || $requestedPlayback || m.error || !m.currentSrc || !m.paused) return false;
+                      m.play().catch(() => {});
+                      return "requested";
+                    }
                     if (Math.abs(m.currentTime - $savedPosition) > 0.25) m.currentTime = $savedPosition;
-                    if ($savedPaused) m.pause(); else if (m.paused) m.play().catch(() => {});
+                    if ($savedPaused) m.pause(); else if (m.paused && !$requestedPlayback) m.play().catch(() => {});
                     return m.paused === $savedPaused ? true : "blocked";
                 """.trimIndent())
+                if (status == "\"requested\"") requestedPlayback = true
                 if (status != "true" && status != "\"blocked\"") { delay(1000); continue }
             }
             initialized = true
@@ -173,6 +220,7 @@ internal fun WebVideo(target: WebPlayback, savedPosition: Double?, savedPaused: 
                 settings.apply {
                     javaScriptEnabled = true
                     domStorageEnabled = true
+                    mediaPlaybackRequiresUserGesture = false
                     useWideViewPort = true
                     loadWithOverviewMode = true
                     allowContentAccess = false
@@ -181,7 +229,7 @@ internal fun WebVideo(target: WebPlayback, savedPosition: Double?, savedPaused: 
                     setSupportMultipleWindows(true)
                     javaScriptCanOpenWindowsAutomatically = false
                 }
-                CookieManager.getInstance().setAcceptThirdPartyCookies(view, false)
+                WebViewCompat.getProfile(view).cookieManager.setAcceptThirdPartyCookies(view, false)
                 setDownloadListener { _, _, _, _, _ -> }
                 webChromeClient = object : WebChromeClient() {
                     override fun onShowCustomView(customView: View, callback: CustomViewCallback) {
@@ -199,11 +247,13 @@ internal fun WebVideo(target: WebPlayback, savedPosition: Double?, savedPaused: 
                 }
                 webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) =
-                        !navigation(request.url.toString(), !request.isForMainFrame)
+                        !(!request.isForMainFrame && isCloudflareChallengeResource(request.url.toString())) &&
+                            !navigation(request.url.toString(), !request.isForMainFrame)
                     override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                         val url = request.url.toString()
                         val allowed = when {
                             request.isForMainFrame -> navigation(url, false)
+                            isCloudflareChallengeResource(url) -> true
                             request.requestHeaders.any { (k,v) -> k.equals("Sec-Fetch-Dest", true) && v in setOf("frame","iframe","object","embed") } ->
                                 navigation(url, true)
                             else -> synchronized(active) { active.get() && target.allowsResource(url) }

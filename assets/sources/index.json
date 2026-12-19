@@ -1,6 +1,7 @@
 {
   "name": "HentaiPark 官方源",
   "apiVersion": 2,
+  "retiredStoreFields": {"pica": [["credentials", "password"], ["credentials", "email"], ["name"]]},
   "sources": [
     {
       "key": "chub",
@@ -25,7 +26,7 @@
     {
       "key": "risu_realm",
       "name": "RisuRealm",
-      "version": "0.0.4",
+      "version": "0.0.7",
       "minAppVersion": "0.14.0",
       "type": "tavern",
       "category": "tavern",
@@ -35,7 +36,7 @@
     {
       "key": "hentaiasmr",
       "name": "Hentai ASMR",
-      "version": "0.0.4",
+      "version": "0.0.5",
       "minAppVersion": "0.13.6",
       "type": "voice",
       "category": "asmr",
@@ -55,7 +56,7 @@
     {
       "key": "literotica_audio",
       "name": "Literotica Audio",
-      "version": "0.0.3",
+      "version": "0.0.4",
       "minAppVersion": "0.13.6",
       "type": "voice",
       "category": "asmr",
@@ -65,7 +66,7 @@
     {
       "key": "jasmr",
       "name": "JASMR",
-      "version": "0.0.3",
+      "version": "0.0.4",
       "minAppVersion": "0.13.6",
       "type": "voice",
       "category": "asmr",
@@ -105,7 +106,7 @@
     {
       "key": "feedheiliao",
       "name": "黑料网",
-      "version": "0.0.11",
+      "version": "0.0.13",
       "type": "article",
       "category": "feed",
       "file": "feedheiliao.js",
@@ -115,7 +116,7 @@
     {
       "key": "feedmrds",
       "name": "每日大赛",
-      "version": "0.0.11",
+      "version": "0.0.13",
       "type": "article",
       "category": "feed",
       "file": "feedmrds.js",
@@ -125,7 +126,7 @@
     {
       "key": "feed51cg",
       "name": "51吃瓜网",
-      "version": "0.0.11",
+      "version": "0.0.13",
       "type": "article",
       "category": "feed",
       "file": "feed51cg.js",
@@ -135,7 +136,7 @@
     {
       "key": "pixibb",
       "name": "PixiBB",
-      "version": "0.0.7",
+      "version": "0.0.10",
       "type": "comic",
       "category": "gallery",
       "file": "pixibb.js",
@@ -205,7 +206,7 @@
     {
       "key": "gelbooru",
       "name": "Gelbooru",
-      "version": "0.0.11",
+      "version": "0.0.12",
       "type": "comic",
       "category": "illustration",
       "file": "gelbooru.js",
@@ -215,7 +216,7 @@
     {
       "key": "ehentai",
       "name": "E-Hentai",
-      "version": "0.0.23",
+      "version": "0.0.26",
       "type": "comic",
       "category": "doujin",
       "file": "ehentai.js",
@@ -225,7 +226,7 @@
     {
       "key": "jm",
       "name": "禁漫天堂",
-      "version": "0.0.14",
+      "version": "0.0.18",
       "type": "comic",
       "category": "doujin",
       "file": "jm.js",
@@ -255,7 +256,7 @@
     {
       "key": "pica",
       "name": "哔咔漫画",
-      "version": "0.0.14",
+      "version": "0.0.16",
       "type": "comic",
       "category": "doujin",
       "file": "pica.js",
@@ -265,7 +266,7 @@
     {
       "key": "hanime1",
       "name": "Hanime1",
-      "version": "0.0.12",
+      "version": "0.0.13",
       "type": "video",
       "category": "anime",
       "file": "hanime1.js",
@@ -295,7 +296,7 @@
     {
       "key": "iwara",
       "name": "Iwara",
-      "version": "0.0.6",
+      "version": "0.0.8",
       "type": "video",
       "category": "anime",
       "file": "iwara.js",
@@ -315,7 +316,7 @@
     {
       "key": "missav",
       "name": "MissAV",
-      "version": "0.0.14",
+      "version": "0.0.16",
       "type": "video",
       "category": "jav",
       "file": "missav.js",
@@ -325,7 +326,7 @@
     {
       "key": "jable",
       "name": "JableTV",
-      "version": "0.0.10",
+      "version": "0.0.11",
       "type": "video",
       "category": "jav",
       "file": "jable.js",
@@ -335,7 +336,7 @@
     {
       "key": "av123",
       "name": "123AV",
-      "version": "0.0.14",
+      "version": "0.0.15",
       "type": "video",
       "category": "jav",
       "file": "av123.js",
@@ -345,7 +346,7 @@
     {
       "key": "supjav",
       "name": "SupJav",
-      "version": "0.0.12",
+      "version": "0.0.13",
       "type": "video",
       "category": "jav",
       "file": "supjav.js",
@@ -355,7 +356,7 @@
     {
       "key": "pornhub",
       "name": "Pornhub",
-      "version": "0.0.14",
+      "version": "0.0.16",
       "type": "video",
       "category": "adult",
       "file": "pornhub.js",
@@ -375,7 +376,7 @@
     {
       "key": "xhamster",
       "name": "xHamster",
-      "version": "0.0.3",
+      "version": "0.0.4",
       "type": "video",
       "category": "adult",
       "file": "xhamster.js",
@@ -385,7 +386,7 @@
     {
       "key": "porn91",
       "name": "91视频",
-      "version": "0.0.13",
+      "version": "0.0.16",
       "type": "video",
       "category": "adult",
       "file": "porn91.js",
@@ -395,7 +396,7 @@
     {
       "key": "spankbang",
       "name": "SpankBang",
-      "version": "0.0.12",
+      "version": "0.0.15",
       "type": "video",
       "category": "adult",
       "file": "spankbang.js",
@@ -425,7 +426,7 @@
     {
       "key": "ixxx",
       "name": "iXXX",
-      "version": "0.0.20",
+      "version": "0.0.21",
       "type": "video",
       "category": "adult",
       "file": "ixxx.js",
@@ -455,7 +456,7 @@
     {
       "key": "tikporn",
       "name": "Tik.porn",
-      "version": "0.0.10",
+      "version": "0.0.12",
       "type": "video",
       "category": "shortvideo",
       "file": "tikporn.js",
@@ -475,7 +476,7 @@
     {
       "key": "soop_shortvideo",
       "name": "SOOP 短视频",
-      "version": "0.0.8",
+      "version": "0.0.9",
       "type": "video",
       "category": "shortvideo",
       "file": "soop_shortvideo.js",
@@ -495,7 +496,7 @@
     {
       "key": "swag_shortvideo",
       "name": "SWAG 短视频",
-      "version": "0.0.7",
+      "version": "0.0.8",
       "type": "video",
       "category": "shortvideo",
       "file": "swag_shortvideo.js",
@@ -515,7 +516,7 @@
     {
       "key": "redgifs",
       "name": "RedGifs",
-      "version": "0.0.6",
+      "version": "0.0.7",
       "type": "video",
       "category": "shortvideo",
       "file": "redgifs.js",
@@ -525,7 +526,7 @@
     {
       "key": "fansly",
       "name": "Fansly",
-      "version": "0.0.14",
+      "version": "0.0.16",
       "type": "video",
       "category": "shortvideo",
       "file": "fansly.js",
@@ -575,7 +576,7 @@
     {
       "key": "koreanbj_recording",
       "name": "KoreanBJ.club 录播",
-      "version": "0.0.8",
+      "version": "0.0.10",
       "type": "video",
       "category": "recording",
       "file": "koreanbj_recording.js",
@@ -585,7 +586,7 @@
     {
       "key": "soop_recording",
       "name": "SOOP 录播",
-      "version": "0.0.8",
+      "version": "0.0.9",
       "type": "video",
       "category": "recording",
       "file": "soop_recording.js",
@@ -685,7 +686,7 @@
     {
       "key": "x",
       "name": "推特（X）",
-      "version": "0.0.26",
+      "version": "0.0.28",
       "type": "video",
       "category": "other",
       "file": "x.js",
@@ -725,7 +726,7 @@
     {
       "key": "google_lens",
       "name": "谷歌智能镜头",
-      "version": "0.0.10",
+      "version": "0.0.13",
       "type": "comic",
       "category": "other",
       "reverseSearchCategory": "general",
@@ -747,7 +748,7 @@
     {
       "key": "baidu",
       "name": "百度",
-      "version": "0.0.8",
+      "version": "0.0.9",
       "type": "comic",
       "category": "other",
       "reverseSearchCategory": "general",
@@ -758,7 +759,7 @@
     {
       "key": "trace_moe",
       "name": "trace.moe",
-      "version": "0.0.4",
+      "version": "0.0.5",
       "type": "comic",
       "category": "other",
       "reverseSearchCategory": "anime",
@@ -791,7 +792,7 @@
     {
       "key": "ehentai_reverse",
       "name": "E-Hentai",
-      "version": "0.0.4",
+      "version": "0.0.5",
       "type": "comic",
       "category": "other",
       "reverseSearchCategory": "gallery",
@@ -814,7 +815,7 @@
       "key": "cool18",
       "name": "禁忌书屋",
       "description": "禁忌书屋小说版，支持精华、热帖、搜索与正文阅读",
-      "version": "0.0.11",
+      "version": "0.0.12",
       "type": "novel",
       "category": "novel",
       "file": "cool18.js",
@@ -834,7 +835,7 @@
       "key": "canovel",
       "name": "CA情色小说",
       "description": "中文短篇与分篇小说，支持搜索和正文阅读",
-      "version": "0.0.10",
+      "version": "0.0.11",
       "type": "novel",
       "category": "novel",
       "file": "canovel.js",
@@ -854,7 +855,7 @@
       "key": "literotica",
       "name": "Literotica",
       "description": "英文小说与系列故事，支持排行、搜索和完整正文分页",
-      "version": "0.0.10",
+      "version": "0.0.13",
       "type": "novel",
       "category": "novel",
       "file": "literotica.js",
@@ -883,7 +884,7 @@
     {
       "key": "itchio",
       "name": "itch.io",
-      "version": "0.0.4",
+      "version": "0.0.5",
       "type": "game",
       "category": "onlineGame",
       "file": "itchio.js",
@@ -893,7 +894,7 @@
     {
       "key": "gamcore",
       "name": "Gamcore",
-      "version": "0.0.2",
+      "version": "0.0.3",
       "type": "game",
       "category": "onlineGame",
       "file": "gamcore.js",
@@ -913,7 +914,7 @@
     {
       "key": "galgamex",
       "name": "GalgameX",
-      "version": "0.0.12",
+      "version": "0.0.17",
       "type": "game",
       "category": "game",
       "file": "galgamex.js",
@@ -976,7 +977,7 @@
     {
       "key": "catalog-mgs",
       "name": "MGStage",
-      "version": "0.0.8",
+      "version": "0.0.9",
       "type": "video",
       "category": "jav",
       "file": "catalog-mgs.js",
@@ -987,7 +988,7 @@
     {
       "key": "catalog-fc2",
       "name": "FC2",
-      "version": "0.0.12",
+      "version": "0.0.14",
       "type": "video",
       "category": "jav",
       "file": "catalog-fc2.js",
@@ -998,7 +999,7 @@
     {
       "key": "catalog-studios",
       "name": "无码厂商",
-      "version": "0.0.12",
+      "version": "0.0.13",
       "type": "video",
       "category": "jav",
       "file": "catalog-studios.js",
@@ -1009,7 +1010,7 @@
     {
       "key": "catalog-javmenu",
       "name": "JavMenu",
-      "version": "0.0.5",
+      "version": "0.0.7",
       "type": "video",
       "category": "jav",
       "file": "catalog-javmenu.js",
@@ -1020,7 +1021,7 @@
     {
       "key": "metadata-javbus",
       "name": "JavBus",
-      "version": "0.0.4",
+      "version": "0.0.5",
       "minAppVersion": "0.11.0",
       "type": "video",
       "category": "jav",
@@ -1031,7 +1032,7 @@
     {
       "key": "metadata-javdb",
       "name": "JavDB",
-      "version": "0.0.3",
+      "version": "0.0.6",
       "minAppVersion": "0.11.0",
       "type": "video",
       "category": "jav",

@@ -1,3 +1,4 @@
+import { uuid } from '../uuid.js';
 import { useEffect, useState, type CSSProperties } from 'react';
 import { AdaptiveSheet, StatusMessage, confirmAction } from '@hentai-park/design-system';
 import { allPages, api, ApiError, request, requestErrorMessage, type DownloadTask } from '../api.js';
@@ -68,7 +69,7 @@ function DownloadLineOptions({ task, close, saved }: { task: DownloadTask; close
     setBusy(true);
     setFailure('');
     try {
-      await request(endpoint+'/line', {method:'POST',body:JSON.stringify({key,version:state.data.version,requestKey:crypto.randomUUID()})});
+      await request(endpoint+'/line', {method:'POST',body:JSON.stringify({key,version:state.data.version,requestKey:uuid()})});
       saved();
     } catch (error) {
       setFailure(errorMessage(error));
@@ -86,11 +87,13 @@ function DownloadLineOptions({ task, close, saved }: { task: DownloadTask; close
   </AdaptiveSheet>;
 }
 
+const sizeFormatter = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 });
+
 export function DownloadsPage({ navigate, active }: { navigate: (url: string) => void; active:boolean }) {
   const prefs = usePreferences();
   const grid = prefs.settings.downloadDisplay === 'grid';
-  const version = useServerVersion();
-  const telemetry = useDownloadTelemetry();
+  const version = useServerVersion(['download.statusChanged', 'plugin.installed', 'account.updated', 'backup.restored', 'sync.required']);
+  const telemetry = useDownloadTelemetry(active);
   const [reload, setReload] = useState(0);
   const [pdfExport, setPdfExport] = useState<string>();
   const [lineTask, setLineTask] = useState<DownloadTask>();
@@ -159,18 +162,21 @@ export function DownloadsPage({ navigate, active }: { navigate: (url: string) =>
   );
 
   const grouped = new Map<string, DownloadTask[]>();
-  const selected = visible.filter((task) => !task.damaged && selectedTasks.includes(task.taskId));
+  const selectedSet = new Set(selectedTasks);
+  const selected = visible.filter((task) => !task.damaged && selectedSet.has(task.taskId));
   for (const item of visible) {
     if (item.damaged) continue;
     const key = JSON.stringify([item.source, item.workId]);
-    grouped.set(key, [...(grouped.get(key) ?? []), item]);
+    const list = grouped.get(key);
+    if (list) list.push(item);
+    else grouped.set(key, [item]);
   }
 
   const size = (bytes: number) => {
     const value = Math.max(0, Number.isFinite(bytes) ? bytes : 0);
     const unit = value >= 1073741824 ? 'GiB' : value >= 1048576 ? 'MiB' : value >= 1024 ? 'KiB' : 'B';
     const divisor = unit === 'GiB' ? 1073741824 : unit === 'MiB' ? 1048576 : unit === 'KiB' ? 1024 : 1;
-    return new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 }).format(value / divisor) + ' ' + unit;
+    return sizeFormatter.format(value / divisor) + ' ' + unit;
   };
 
   const statusNames: Record<string, string> = {

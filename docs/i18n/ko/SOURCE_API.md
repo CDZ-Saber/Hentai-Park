@@ -114,6 +114,8 @@ Park.register({
 
 처음에는 최대 20건을 표시합니다. 나머지는 `reverseSearchMore(continuation)`으로 불러오며 이어받기 데이터는 해당 검색 동안 메모리에만 둡니다. 브라우저로 업로드하면 `reverseSearchResult(page)`가 같은 세션의 결과를 읽습니다. 선언한 도메인의 HTTPS 및 443 포트만 허용됩니다. 업로드 이미지, 응답, 인증 정보는 저장하거나 로그에 남기지 마세요.
 
+Android와 Windows는 두 번째 인수로 `{batchSize: 20}`을 전달할 수 있습니다. 원래 순서대로 누적된 `{matches, continuation}`을 반환하고, 마지막 묶음이거나 두 번째 인수가 없으면 전체 배열을 반환합니다. 서비스가 제공한 리디렉션 링크는 `indirect: true`로 표시합니다. 최종 주소는 확인되지 않았습니다.
+
 ```js
 return { browser: {
   url: 'https://example.org/',
@@ -162,6 +164,8 @@ return { browser: {
 ### 옵션 정의
 
 `siteUserAgent`, `siteRequestHeaders`, `siteCookieImport`는 클라이언트의 예약 키입니다. 플러그인은 이 사이트 설정을 선언하지 않으며 `this.config`로 값을 읽을 수 없습니다.
+
+Android 브라우저 요청은 지원되는 사이트 사용자 지정 헤더를 적용하고 다른 출처로 헤더가 유출되지 않도록 자동 리디렉션을 거부합니다. 브라우저가 금지하는 헤더는 설정 오류로 처리합니다. 사이트 창은 최초 탐색에만 헤더를 추가하며 사용자 지정 헤더가 있으면 다른 호스트로의 리디렉션을 차단합니다.
 
 `feeds[].options`, `searchFilters`, `settings`는 같은 형식을 씁니다.
 
@@ -214,12 +218,10 @@ async filterOptions({scope, feed, filter, keyword, values}) {
 
   자동 폴백은 `followRedirects: false`, `connectAddress`, 원인이 분류되지 않은 네트워크 오류에는 적용하지 않습니다. 본문 없는 브라우저 GET / HEAD는 일반 시도는 최대 세 번이며 인증 후 추가 재전송은 최대 한 번입니다. 연결 장애 또는 HTTP 408, 500, 502, 503, 504만 재시도합니다. 429와 시간 초과는 재전송하지 않습니다. 인증 페이지 이동은 모든 시도를 합쳐 논리 요청당 최대 한 번입니다. 시작, 요청, 문서 읽기, 해제에는 대기 제한이 있습니다. 사용자 지정 API 헤더가 있는 요청은 일반 탐색 결과로 대체하지 않고 실제 `fetch()`를 사용합니다. 재사용 HTML의 오류 상태를 유지하며 `responseType: 'base64'`는 원본 바이트의 base64를 반환합니다.
 
+  동일 출처의 공개 HTML 페이지에 `document: true`를 지정할 수 있습니다. Windows의 `auto` 또는 `browser` 모드에서는 스크립트를 끈 격리 문서에서 HTTPS 443 텍스트 GET을 읽을 수 있습니다. 리디렉션을 허용하고 사용자 지정 헤더, 본문 및 연결 주소 재지정을 생략해야 합니다. 다른 호스트의 동작은 유지됩니다. 도메인 및 인증 후 재요청 권한은 확장되지 않습니다.
+
 - `network.vpnHint: true`: 중국 본토에서 VPN이나 프록시가 필요할 수 있는 사이트에 선언합니다. 8초 넘게 기다리거나 실패하면 'VPN 또는 프록시가 필요할 수 있습니다'라고 안내합니다. 모든 오류를 VPN 탓으로 돌리지 마세요.
-- `network.confirmation: { selector, readySelector, requiredCookies, auto: { clickSelector, checkSelector?, birthDate? }, message }`: 사이트 연령 확인을 선언합니다. `selector`는 대화상자, `auto.clickSelector`는 그 안의 유일한 확인 버튼, `readySelector`는 접근 가능한 콘텐츠, `requiredCookies`는 확인 후 필요한 Cookie 이름입니다. 앱 입구에서 성인임을 확인한 뒤에만 숨겨진 브라우저가 클릭을 시뮬레이션하고 대화상자 소멸, 콘텐츠, Cookie 및 탐색 안정을 검사합니다. 규칙이 불완전하거나 일치하지 않거나 자동 확인에 실패하면 재시도할 수 있습니다. 오류에 사이트 내 인증 URL이 있으면 페이지에서 직접 처리한 뒤 완료를 누릅니다. 소스 도메인과 Cookie 분리 제한은 유지되며 작업 알림은 원래 작업을 자동 재전송하지 않습니다. 로그인, 결제 또는 게시에는 사용할 수 없습니다.
-
-`auto.birthDate`에 `{dateSelector}` 또는 `{yearSelector, monthSelector, daySelector}`를 선언합니다. 기기에서 성인 확인을 마쳤고 날짜 필드와 버튼이 유일한 동일 출처 연령 확인 양식에 있으며 다른 제출 가능 입력이 없을 때만 고정 날짜 1999-12-31을 입력해 제출합니다. 일치하지 않으면 조작하지 않으며 실제 생일은 읽지 않습니다.
-
-선택적 `auto.checkSelector`는 연령 확인 안의 유일한 체크박스를 선택합니다. 질문형 확인은 `auto.questionnaire: {rowSelector, submitSelector, answers: [{question, answer}]}`를 선언할 수 있습니다. 앱에서 성인 확인 후 모든 질문과 전체 답변이 정확히 일치하고 같은 양식이며 제출 버튼이 유일할 때만 자동 제출합니다. 모르는 질문이나 모호한 질문을 추측하지 않고 로그인 등 다른 양식을 채우지 않습니다.
+- `network.confirmation` · `selector`, `readySelector`, `requiredCookies`, `message` — Android와 Windows는 확인 화면, 본문과 필수 쿠키를 확인합니다. 사용자가 성인임을 확인하면 격리된 페이지에서 선언된 동일 출처 확인 동작을 수행할 수 있습니다. 사이트에서 직접 조작할 수도 있습니다. 문서와 URL이 500ms 이상 안정되면 원래 읽기 요청을 한 번만 재시도합니다. 다른 출처로 이동하거나 세션이 만료되거나 취소하면 재시도하지 않습니다.
 - 네트워크 오류에는 안전한 `diagnostics` 필드 `host`, `transport`, `reason`이 붙어 TLS 인증서, 핸드셰이크, DNS, 연결, 시간 초과를 구분합니다. 자동 로그에는 이 허용된 필드만 기록합니다. `reason: 'TLS_HANDSHAKE_TERMINATED'`는 네이티브 `HandshakeException.message`가 정확히 `Connection terminated during handshake`일 때만이며 (핸드셰이크 완료 전에 연결이 끊긴 것으로 인증서 실패가 아님), 본문이 없는 HTTPS GET / HEAD만 한 번 다시 시도하고 나머지는 다시 시도하지 않습니다.
 
 ### 이미지
@@ -337,6 +339,10 @@ async resolveGameResource(workId, resourceId, channelId) {}
 
 `interaction(workId, {type, value}) → [{type, value, canUnset?}]` · `type: like | favorite | rating`
 
+- `favorites({folder?, page, cursor?}) → {items, hasNext, cursor?}` 현재 계정의 즐겨찾기를 페이지 단위로 가져옵니다. 폴더를 생략하면 전체를 조회합니다.
+- `favoriteFolders() → [{id, name}]` 폴더 이름과 문자열 ID를 반환합니다.
+- `favoriteTarget: true` · `interaction(workId, {type: 'favorite', value: true, folder})` 상호작용 메서드와 함께 선언하면 폴더를 지정할 수 있습니다. 서버에서 확인한 뒤 즐겨찾기 상태에 동일한 `folder`를 반환합니다.
+
 `detail.relatedSections`는 실제 관련성에 따라 작품을 묶습니다. `related(workId, {page, cursor})`는 `WorkPage`를 반환하며 커서에 인증 정보를 넣지 않습니다. `resolveLink(id)`는 선언된 사이트 공유 링크만 처리하고 정규 작품 ID를 반환합니다.
 
 ### 목록: `feed` / `search`
@@ -434,6 +440,8 @@ async textChapter(id, chapterId) {
 ### 온라인 게임: `onlineGame`
 
 온라인 게임 플러그인은 `type: 'game', category: 'onlineGame'`을 선언하고 작품에 `mediaKind: 'game'`을 지정합니다. 실행 시 `onlineGame(workId)`는 `{kind: 'html', url, storageId?}`를 반환합니다. Flash는 `{kind: 'flash', url, player, storageId?}`로 SWF와 같은 호스트의 Ruffle 스크립트를 지정합니다. 주소는 인증 정보가 없는 HTTPS 443이어야 합니다. `storageId`는 사이트 내 고정 작품 ID이며 생략하면 workId를 사용하고 인증 정보를 포함하지 않습니다.
+
+웹에서는 선택 항목인 `resourceDomains`에 게임 하위 리소스용 도메인을 최대 32개 지정할 수 있습니다. 기본 문서와 iframe에는 기존 탐색 권한이 계속 적용됩니다.
 
 
 ### 게임: `gameResources` / `resolveGameResource`
@@ -763,3 +771,5 @@ liveChatEvent(state, event) {
 ## 선술집
 
 선술집 소스는 `type: 'tavern', category: 'tavern'`을 선언하고 목록 항목에 `mediaKind: 'tavern'`과 `tavernKind: 'character' | 'lorebook'`을 지정합니다. `tavernAsset(id)`을 구현하면 해당 기능이 자동으로 공개됩니다. 전체 JSON은 `{kind, format: 'json', data}`, 표준 카드 메타데이터가 포함된 PNG는 `{kind: 'character', format: 'png', url}`을 반환합니다. URL과 모든 리디렉션은 선언된 도메인의 자격 증명이 없는 공개 HTTPS여야 하며 최대 12 MiB입니다. 표지만 있는 이미지나 외부 스크립트를 사용하지 마세요.
+
+공용 Rust 서비스를 쓰는 클라이언트와 Web 서버는 `{kind: 'character', format: 'charx', url}`도 지원합니다. 압축 파일 루트의 `card.json`을 JSON 캐릭터 카드로 저장합니다. 압축 파일은 최대 192 MiB까지 임시 파일에 저장합니다. 추출한 카드의 크기 제한은 12 MiB입니다.

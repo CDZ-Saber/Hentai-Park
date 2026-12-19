@@ -53,7 +53,10 @@ import java.io.File
 import java.io.IOException
 
 @Composable
-internal fun BundleReader(store: ProgressStore, work: LibraryWork, chapter: OfflineChapter, prefs: ReaderPreferences, back: () -> Unit) {
+internal fun BundleReader(
+    store: ProgressStore, work: LibraryWork, chapter: OfflineChapter, prefs: ReaderPreferences,
+    back: () -> Unit, openDetails: (() -> Unit)?,
+) {
     val key = remember(work.source, work.workId, chapter.id) { ChapterKey(work.source, work.workId, chapter.id) }
     var contents by remember(key) { mutableStateOf<BundleContents?>(null) }
     var error by remember(key) { mutableStateOf<String?>(null) }
@@ -72,19 +75,24 @@ internal fun BundleReader(store: ProgressStore, work: LibraryWork, chapter: Offl
     }
     BackHandler(selected != null || folder != null, onBack = ::up)
     Column(Modifier.fillMaxSize().systemBarsPadding()) {
-        TextButton(onClick = ::up) { Text(prefs.tr("返回")) }
-        error?.let { Failure(it, prefs::tr) { retry++ }; return@Column }
         val book = contents
-        if (book == null) { CircularProgressIndicator(); return@Column }
-        val byId = remember(book) { book.entries.associateBy(BundleEntry::id) }
+        val byId = remember(book) { book?.entries?.associateBy(BundleEntry::id).orEmpty() }
         val entry = byId[selected]
+        Row(Modifier.fillMaxWidth().padding(horizontal = ParkGap.xs), verticalAlignment = Alignment.CenterVertically) {
+            ParkBackButton(prefs, onClick = ::up)
+            ParkBarTitle(entry?.name ?: byId[folder]?.name ?: work.title)
+            if (book?.kind == "voice" && entry == null && openDetails != null) {
+                TextButton(onClick = openDetails) { Text(prefs.tr("作品详情")) }
+            }
+        }
+        error?.let { Failure(it, prefs::tr) { retry++ }; return@Column }
+        if (book == null) { CircularProgressIndicator(); return@Column }
         if (entry != null) {
             if(book.kind=="voice" && entry.kind in setOf("audio","video")){
                 val tracks=remember(book,entry.parent){voiceTracks(book.entries.filter{it.parent==entry.parent}.map{VoiceSibling(it.id,it.name,it.kind,it.subtitles)})}
                 VoicePlayer(store,prefs,work.source,work.workId,work.title,tracks,entry.id,key,::up)
                 return@Column
             }
-            Text(entry.name, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(horizontal = 16.dp))
             if (entry.kind == "image" || entry.kind == "video") {
                 val images = remember(book, entry.parent) {
                     book.entries.filter { it.kind in listOf("image", "video") && it.parent == entry.parent }
@@ -103,7 +111,7 @@ internal fun BundleReader(store: ProgressStore, work: LibraryWork, chapter: Offl
         }
         val attached = remember(book) { book.blocks.mapNotNull { it.asset }.toSet() }
         LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            item { Text(work.title, style = MaterialTheme.typography.headlineSmall) }
+            if (folder != null) item { Text(work.title, style = MaterialTheme.typography.titleMedium) }
             if (!book.complete) item { Text(prefs.tr("未完成")) }
             if (book.previewOnly) item { Text(prefs.tr("受限内容，仅展示原站公开预览")) }
             items(book.blocks) { block ->
@@ -115,7 +123,9 @@ internal fun BundleReader(store: ProgressStore, work: LibraryWork, chapter: Offl
                 }
             }
             items(book.entries.filter { it.id !in attached && it.parent == folder }, key = { it.id }) { asset ->
-                TextButton(onClick = { if (asset.kind == "directory") folder = asset.id else selected = asset.id }) { Text(asset.name) }
+                ParkTool(asset.name, if (asset.kind == "directory") R.drawable.folder_action else null) {
+                    if (asset.kind == "directory") folder = asset.id else selected = asset.id
+                }
             }
         }
     }

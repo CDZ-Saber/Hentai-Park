@@ -114,6 +114,8 @@ Park.register({
 
 最初に表示する候補は最大 20 件です。残りは `reverseSearchMore(continuation)` で取得し、継続データは検索中だけメモリに保持します。ブラウザー経由のアップロードでは、同一セッションの結果を `reverseSearchResult(page)` で解析します。宣言済みドメインの HTTPS（443 番ポート）のみ使用できます。画像、応答、認証情報を保存したりログに残したりしないでください。
 
+Android と Windows は第 2 引数に `{batchSize: 20}` を渡すことがあります。元の順序で累積した `{matches, continuation}` を返し、最後のバッチまたは第 2 引数の省略時には全件の配列を返します。サービスの転送リンクには `indirect: true` を付けます。転送先は未確認です。
+
 ```js
 return { browser: {
   url: 'https://example.org/',
@@ -162,6 +164,8 @@ return { browser: {
 ### オプション定義
 
 `siteUserAgent`、`siteRequestHeaders`、`siteCookieImport` はクライアントの予約キーです。プラグインがこれらのサイト設定を宣言する必要はなく、`this.config` から読み取ることもできません。
+
+Android のブラウザー要求は対応するサイトのカスタムヘッダーを適用し、別オリジンへの漏出を防ぐため自動リダイレクトを拒否します。ブラウザーが禁止するヘッダーは設定エラーになります。サイト画面では最初のナビゲーションにのみヘッダーを付け、カスタムヘッダーがある場合は別ホストへのリダイレクトをブロックします。
 
 `feeds[].options`、`searchFilters`、`settings` は同じ形式です。
 
@@ -225,12 +229,10 @@ async filterOptions({scope, feed, filter, keyword, values}) {
 
   自動フォールバックは `followRedirects: false`、`connectAddress`、原因未分類のネットワークエラーには使いません。本文のないブラウザ GET / HEAD は通常の試行は最大 3 回で、検証後の再送は別途最大 1 回です。接続障害または HTTP 408、500、502、503、504 だけを再試行します。429 とタイムアウトは再送しません。検証ページへの移動はリクエスト全体で最大 1 回です。起動、要求、文書読み取り、破棄には待機上限があります。独自 API ヘッダー付き要求は通常のページ移動で代替せず `fetch()` を実行します。再利用する HTML のエラーステータスを保持し、`responseType: 'base64'` は元のバイト列の base64 を返します。
 
+  同一オリジンの公開 HTML ページには `document: true` を指定できます。Windows の `auto` または `browser` モードでは、HTTPS 443 のテキスト GET をスクリプト無効の隔離文書で読み込めます。リダイレクトを許可し、カスタムヘッダー、本文、接続先アドレスの指定を省いてください。他のホストの動作は変わりません。許可ドメインや認証後の再読み込み権限は増えません。
+
 - `network.vpnHint: true`：中国本土で VPN やプロキシが必要かもしれないサイトに宣言します。8 秒を超える待機や失敗時に「VPN またはプロキシが必要な場合があります」と表示します。すべてのエラーを VPN のせいにしないでください。
-- `network.confirmation: { selector, readySelector, requiredCookies, auto: { clickSelector, checkSelector?, birthDate? }, message }`: サイトの年齢確認を宣言します。`selector` はダイアログ、`auto.clickSelector` はその中の一意の確認ボタン、`readySelector` は表示可能なコンテンツ、`requiredCookies` は確認後に必要な Cookie 名です。アプリの入口で成年を確認した後に限り、非表示ブラウザがクリックを模擬し、ダイアログ消失、コンテンツ表示、Cookie、画面遷移の安定を確認します。規則が不完全、不一致、または自動処理失敗の場合は再試行できます。エラーにサイト内の認証 URL があれば、ページで手動処理した後に完了を押せます。ソースのドメイン制限と Cookie 分離は維持され、操作通知から元の操作を自動再送しません。ログイン、支払い、投稿には使用できません。
-
-`auto.birthDate` には `{dateSelector}` または `{yearSelector, monthSelector, daySelector}` を宣言します。端末内の成人確認後、日付欄とボタンが一意で同一オリジンの同じ年齢確認フォームに属し、他の送信可能な入力がない場合だけ、固定日付 1999-12-31 を入力して送信します。不一致時は操作せず、実際の誕生日は読み取りません。
-
-任意の `auto.checkSelector` は年齢確認内の一意のチェックボックスを選択します。質問形式には `auto.questionnaire: {rowSelector, submitSelector, answers: [{question, answer}]}` を宣言できます。アプリで成人確認済みで、全質問と完全な回答が厳密に一致し、同一フォームで送信ボタンが一意の場合のみ自動送信します。未知・曖昧な質問を推測せず、ログインなど他のフォームに入力しません。
+- `network.confirmation` · `selector`, `readySelector`, `requiredCookies`, `message` — Android と Windows は確認画面、本文、必要な Cookie を確認します。成人であることを確認した後、隔離ページで宣言済みの同一オリジンの確認操作を実行できます。サイト上での手動操作も可能です。文書と URL が 500 ミリ秒以上安定した後、元の読み取りだけを一度再試行できます。別オリジンへの転送、セッション失効、キャンセル時は再試行しません。
 - ネットワークエラーには安全な `diagnostics` フィールド `host`、`transport`、`reason` が付き、TLS 証明書、ハンドシェイク、DNS、接続、タイムアウトを区別します。自動ログにはこれらの許可されたフィールドだけを記録します。`reason: 'TLS_HANDSHAKE_TERMINATED'` はネイティブの `HandshakeException.message` が `Connection terminated during handshake` と完全一致した場合だけで（ハンドシェイク完了前の切断であり、証明書の失敗ではありません）、本文のない HTTPS の GET / HEAD だけが 1 回再試行され、ほかは再試行しません。
 
 ### 画像
@@ -348,6 +350,10 @@ async resolveGameResource(workId, resourceId, channelId) {}
 
 `interaction(workId, {type, value}) → [{type, value, canUnset?}]` · `type: like | favorite | rating`
 
+- `favorites({folder?, page, cursor?}) → {items, hasNext, cursor?}` 現在のアカウントのお気に入りをページごとに取得します。フォルダを省略すると全件が対象です。
+- `favoriteFolders() → [{id, name}]` フォルダ名と文字列 ID を返します。
+- `favoriteTarget: true` · `interaction(workId, {type: 'favorite', value: true, folder})` 操作メソッドと一緒に宣言すると保存先を指定できます。サーバーで確認後、お気に入りの状態に同じ `folder` を含めて返します。
+
 `detail.relatedSections` は実際の関連性ごとに作品を分類します。`related(workId, {page, cursor})` は `WorkPage` を返します。カーソルに認証情報を含めないでください。`resolveLink(id)` は宣言済みの共有リンクだけを解決し、正式な作品 ID を返します。
 
 ### 一覧：`feed` / `search`
@@ -445,6 +451,8 @@ async textChapter(id, chapterId) {
 ### オンラインゲーム: `onlineGame`
 
 オンラインゲームのプラグインは `type: 'game', category: 'onlineGame'` を宣言し、作品に `mediaKind: 'game'` を指定します。プレイ時の `onlineGame(workId)` は `{kind: 'html', url, storageId?}` を返します。Flash は `{kind: 'flash', url, player, storageId?}` とし、SWF と同じホストの Ruffle スクリプトを指定します。URL は認証情報のない HTTPS の 443 番ポートに限定します。`storageId` はサイト内の安定した作品 ID で、省略時は workId を使い、認証情報を含めません。
+
+Web では、任意の `resourceDomains` にゲームのサブリソース用ドメインを最大 32 件指定できます。メイン文書と iframe には既存のナビゲーション権限が引き続き適用されます。
 
 
 ### ゲーム：`gameResources` / `resolveGameResource`
@@ -774,3 +782,5 @@ liveChatEvent(state, event) {
 ## 酒場
 
 酒場ソースは `type: 'tavern', category: 'tavern'` を宣言し、一覧項目に `mediaKind: 'tavern'` と `tavernKind: 'character' | 'lorebook'` を設定します。`tavernAsset(id)` の実装で能力が自動公開されます。完全な JSON は `{kind, format: 'json', data}`、標準カード情報を含む PNG は `{kind: 'character', format: 'png', url}` を返します。URL と全リダイレクトは宣言ドメイン内の認証情報を含まない公開 HTTPS に限り、上限は 12 MiB です。表紙のみの画像や外部スクリプトを使わないでください。
+
+共通 Rust サービスを使うクライアントと Web サーバーは `{kind: 'character', format: 'charx', url}` にも対応します。アーカイブ直下の `card.json` を JSON キャラクターカードとして保存します。アーカイブは一時ファイルに書き込み、上限は 192 MiB です。展開後のカードの上限は 12 MiB です。
