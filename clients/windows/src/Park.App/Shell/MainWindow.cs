@@ -86,6 +86,9 @@ public sealed class MainWindow : Window
     private Grid _titleBarDragRegion = null!;
     private Button _backButton = null!;
     private Button _forwardButton = null!;
+    // The shell keeps the global shortcut available on pages with a more specific search.
+    internal static readonly object LocalSearchPage = new();
+    private Button _globalSearchAction = null!;
     private AutoSuggestBox _globalSearchBox = null!;
     private Border _incognitoPill = null!;
     private NavigationView _navView = null!;
@@ -96,6 +99,22 @@ public sealed class MainWindow : Window
     private Border _toastHost = null!;
     private InfoBar? _activeToast;
     private InfoBar? _browserNotice;
+    private InfoBar? _browserProgress;
+    private readonly Dictionary<Guid, string> _browserSteps = new();
+
+    private void OnBrowserProgress(Guid request, string? stage)
+    {
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_browserProgress is not { } bar || !OpenWindows.Contains(this)) return;
+            if (stage == null) _browserSteps.Remove(request);
+            else _browserSteps[request] = stage;
+            var current = stage ?? _browserSteps.Values.FirstOrDefault();
+            bar.IsOpen = current != null;
+            if (current != null) bar.Message = L.Tr(current);
+        });
+    }
+
     private bool _browserNoticeDismissed;
     private DispatcherTimer? _toastTimer;
     private Grid _onboardingOverlay = null!;
@@ -195,6 +214,7 @@ public sealed class MainWindow : Window
         BuildShellLayout();
         ApplySecurityAndTheme();
         OpenWindows.Add(this);
+        Park.Engine.Runtime.BrowserProgress.Changed += OnBrowserProgress;
 
         AppSettings.Instance.Changed += OnSettingsChanged;
         L.LocaleChanged += RefreshShellLocale;
@@ -215,6 +235,7 @@ public sealed class MainWindow : Window
             _tray = null;
             _toastTimer?.Stop();
             ClearShareRequest();
+            Park.Engine.Runtime.BrowserProgress.Changed -= OnBrowserProgress;
             OpenWindows.Remove(this);
             VoiceBar.Stop();
             AppSettings.Instance.Changed -= OnSettingsChanged;
@@ -306,7 +327,7 @@ public sealed class MainWindow : Window
         ctrlK.Invoked += (_, e) =>
         {
             e.Handled = true;
-            if (!IsGated) _globalSearchBox.Focus(FocusState.Programmatic);
+            if (!IsGated) FocusGlobalSearch();
         };
         _rootGrid.KeyboardAccelerators.Add(ctrlK);
 
@@ -411,6 +432,16 @@ public sealed class MainWindow : Window
         };
         Grid.SetRow(_toastHost, 1);
         _rootGrid.Children.Add(_toastHost);
+        _browserProgress = new InfoBar
+        {
+            IsClosable = false, IsHitTestVisible = false,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Margin = new Thickness(24, 0, 24, 84),
+            MaxWidth = 520,
+        };
+        Grid.SetRow(_browserProgress, 1);
+        _rootGrid.Children.Add(_browserProgress);
 
         // 站点全部无法加载的原因占窗口底部一行，不遮挡页面上的重试按钮。
         _browserNotice = new InfoBar
@@ -542,6 +573,19 @@ public sealed class MainWindow : Window
         });
     }
 
+    private void UpdateGlobalSearch(bool expanded = false)
+    {
+        var local = !expanded && ReferenceEquals(CurrentActiveView?.Tag, LocalSearchPage);
+        _globalSearchAction.Visibility = local ? Visibility.Visible : Visibility.Collapsed;
+        _globalSearchBox.Visibility = local ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void FocusGlobalSearch()
+    {
+        UpdateGlobalSearch(expanded: true);
+        _globalSearchBox.Focus(FocusState.Programmatic);
+    }
+
     private Grid BuildTitleBar(ParkBrushScheme c)
     {
         var bar = new Grid
@@ -633,6 +677,7 @@ public sealed class MainWindow : Window
             QueryIcon = new SymbolIcon(Symbol.Find),
             VerticalAlignment = VerticalAlignment.Center,
         };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_globalSearchBox, L.Tr("全局搜索"));
         SearchSuggestions.Attach(_globalSearchBox);
         _globalSearchBox.QuerySubmitted += (_, args) =>
         {
@@ -656,6 +701,27 @@ public sealed class MainWindow : Window
             VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(8, 0, 8, 0),
         };
+        _globalSearchAction = ParkKit.TonalButton(L.Tr("全局搜索"), "\uE721", onClick: FocusGlobalSearch);
+        _globalSearchAction.HorizontalAlignment = HorizontalAlignment.Center;
+        _globalSearchAction.Visibility = Visibility.Collapsed;
+        ToolTipService.SetToolTip(_globalSearchAction, _globalSearchBox.PlaceholderText);
+        _globalSearchBox.LostFocus += (_, _) => DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_closing || _globalSearchBox.XamlRoot is not { } root) return;
+            // Moving focus inside the AutoSuggestBox template must not close its suggestions.
+            for (var node = FocusManager.GetFocusedElement(root) as DependencyObject; node != null; node = VisualTreeHelper.GetParent(node))
+                if (node == _globalSearchBox) return;
+            UpdateGlobalSearch();
+        });
+        _globalSearchBox.KeyDown += (_, args) =>
+        {
+            if (args.Key != VirtualKey.Escape || _globalSearchBox.IsSuggestionListOpen ||
+                !ReferenceEquals(CurrentActiveView?.Tag, LocalSearchPage)) return;
+            args.Handled = true;
+            UpdateGlobalSearch();
+            _globalSearchAction.Focus(FocusState.Programmatic);
+        };
+        searchContainer.Children.Add(_globalSearchAction);
         searchContainer.Children.Add(_globalSearchBox);
         Grid.SetColumn(searchContainer, 2);
         bar.Children.Add(searchContainer);
@@ -696,7 +762,7 @@ public sealed class MainWindow : Window
             brandTitle.Visibility = bar.ActualWidth < 680 ? Visibility.Collapsed : Visibility.Visible;
             var scale = bar.XamlRoot.RasterizationScale;
             var regions = new List<Windows.Graphics.RectInt32>();
-            foreach (FrameworkElement control in new FrameworkElement[] { _backButton, _forwardButton, _globalSearchBox, _incognitoPill })
+            foreach (FrameworkElement control in new FrameworkElement[] { _backButton, _forwardButton, _globalSearchAction, _globalSearchBox, _incognitoPill })
             {
                 if (control.Visibility != Visibility.Visible || control.ActualWidth <= 0) continue;
                 var origin = control.TransformToVisual(null).TransformPoint(new Windows.Foundation.Point());
@@ -723,6 +789,7 @@ public sealed class MainWindow : Window
         };
         bar.SizeChanged += (_, _) => UpdateHitRegions();
         _globalSearchBox.SizeChanged += (_, _) => UpdateHitRegions();
+        _globalSearchAction.SizeChanged += (_, _) => UpdateHitRegions();
 
         return bar;
     }
@@ -1160,6 +1227,7 @@ public sealed class MainWindow : Window
     private void UpdateBackButtonState()
     {
         if (_backButton is null || _activeTab is null) return;
+        UpdateGlobalSearch();
         var canBack = _activeTab.BackStack.Count > 0;
         var canForward = _activeTab.ForwardStack.Count > 0;
         _backButton.IsEnabled = canBack;
@@ -1304,6 +1372,7 @@ public sealed class MainWindow : Window
         foreach (var child in _rootGrid.Children.Take(2))
             child.Visibility = IsGated ? Visibility.Collapsed : Visibility.Visible;
         if (_toastHost is not null && IsGated) _toastHost.Visibility = Visibility.Collapsed;
+        if (_browserProgress is not null) _browserProgress.Visibility = IsGated ? Visibility.Collapsed : Visibility.Visible;
         if (_browserNotice is not null) _browserNotice.Visibility = IsGated ? Visibility.Collapsed : Visibility.Visible;
         if (_compactPlayer is not null) _compactPlayer.Visibility = IsGated ? Visibility.Collapsed : Visibility.Visible;
     }
@@ -1451,6 +1520,9 @@ public sealed class MainWindow : Window
             ToolTipService.SetToolTip(_backButton, L.Tr("返回"));
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_backButton, L.Tr("返回"));
             _globalSearchBox.PlaceholderText = L.Tr("全局搜索、粘贴链接或输入番号 (Ctrl+K)");
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_globalSearchBox, L.Tr("全局搜索"));
+            ParkKit.SetTonalButtonLabel(_globalSearchAction, L.Tr("全局搜索"));
+            ToolTipService.SetToolTip(_globalSearchAction, _globalSearchBox.PlaceholderText);
             ((StackPanel)_incognitoPill.Child).Children.OfType<TextBlock>().Single().Text = L.Tr("无痕浏览");
 
             if (_standaloneWork is null)
