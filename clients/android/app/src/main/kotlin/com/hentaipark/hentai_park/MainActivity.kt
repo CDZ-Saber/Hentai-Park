@@ -329,6 +329,12 @@ internal class ReaderPreferences(activity: Activity, internal val store: Progres
         private set
     var homeMedia by mutableStateOf(data.optString("homeMedia").takeIf { it in mediaLabels } ?: "all")
         private set
+    var homePreferLatest by mutableStateOf(data.optBoolean("homePreferLatest"))
+        private set
+    suspend fun setPreferLatest(value: Boolean) {
+        save("homePreferLatest", value.toString())
+        homePreferLatest = value
+    }
     val homeDomains by derivedStateOf { uniffi.park_ffi.discoveryDomains(domainOrder, homeDimension, homeMedia) }
     suspend fun setHomeScope(dimension: String, media: String) {
         withContext(Dispatchers.IO) { store.saveDiscoveryScope(dimension, media) }
@@ -432,6 +438,12 @@ internal class ReaderPreferences(activity: Activity, internal val store: Progres
         val next = if (engine == "custom") "custom" else "google"
         save("translateEngine", JSONObject.quote(next))
         translateEngine = next
+    }
+    var autoTranslateSearch by mutableStateOf(data.optBoolean("autoTranslateSearch", false))
+        private set
+    suspend fun autoSearchTranslation(enabled: Boolean) {
+        save("autoTranslateSearch", enabled)
+        autoTranslateSearch = enabled
     }
     var autoTranslate by mutableStateOf(data.optBoolean("autoTranslateContent"))
         private set

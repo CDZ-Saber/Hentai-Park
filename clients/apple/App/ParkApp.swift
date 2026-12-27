@@ -582,6 +582,7 @@ private enum LibraryDestination {
     @EnvironmentObject private var downloads: DownloadQueue
     @StateObject private var model = LibraryModel()
     @StateObject private var shelf = ShelfOptions()
+    @StateObject private var shelfSource = ShelfSources()
     @StateObject private var downloadSelection = DownloadSelection()
     @Environment(\.colorScheme) private var scheme
     @State private var homeRefresh = 0
@@ -1111,7 +1112,7 @@ private enum LibraryDestination {
                     .padding(.bottom, 8)
                 }
                 if index == 1, let session = model.session {
-                    ShelfControls(options: shelf, session: session, visible: filtered,
+                    ShelfControls(options: shelf, origin: shelfSource, session: session, visible: filtered,
                         sources: Array(Set(rows.filter(\.favorite).map(\.source))).sorted(),
                         incognito: access.privacy?.incognito == true, tr: access.tr,
                         locale: access.locale)
@@ -1142,22 +1143,47 @@ private enum LibraryDestination {
                     }
                 }
                 if index == 1 {
-                    ScrollView {
-                        if filtered.isEmpty {
-                            let hasFavorites = rows.contains { $0.favorite }
-                            ParkEmptyStateView(
-                                icon: "bookmark",
-                                title: access.tr(hasFavorites ? "没有符合条件的作品" : "还没有收藏"),
-                                subtitle: access.tr(hasFavorites ? "调整搜索或筛选条件试试" : "在作品详情页点“收藏”，作品就会出现在这里")
-                            )
-                        } else if let session = model.session {
-                            ShelfWorkGrid(options: shelf, works: filtered, session: session, locale: access.locale, tr: access.tr,
-                                details: showDetails, open: open)
-                                .disabled(shelf.editingSelection)
-                                .padding(.vertical, ParkGap.s)
+                    GeometryReader { proxy in
+                        ZStack(alignment: .topLeading) {
+                            ScrollView {
+                                if filtered.isEmpty {
+                                    let hasFavorites = rows.contains { $0.favorite }
+                                    ParkEmptyStateView(
+                                        icon: "bookmark",
+                                        title: access.tr(hasFavorites ? "没有符合条件的作品" : "还没有收藏"),
+                                        subtitle: access.tr(hasFavorites ? "调整搜索或筛选条件试试" : "在作品详情页点“收藏”，作品就会出现在这里")
+                                    )
+                                } else if let session = model.session {
+                                    ShelfWorkGrid(options: shelf, works: filtered, session: session, locale: access.locale, tr: access.tr,
+                                        details: showDetails, open: open)
+                                        .disabled(shelf.editingSelection)
+                                        .padding(.vertical, ParkGap.s)
+                                }
+                            }
+                            .parkPageSurface()
+                            .opacity(shelfSource.site == nil ? 1 : 0)
+                            .allowsHitTesting(shelfSource.site == nil)
+                            .accessibilityHidden(shelfSource.site != nil)
+                            if let site = shelfSource.site, let library = InstalledSources.library, let session = model.session {
+                                SiteFavoritesShelf(session: session, library: library, site: site, locale: access.locale,
+                                    incognito: access.privacy?.incognito == true, tr: access.tr, options: shelf,
+                                    origin: shelfSource, width: proxy.size.width)
+                                    .id(site.key)
+                            }
                         }
                     }
-                    .parkPageSurface()
+                    .task(id: shelfSource.revision) {
+                        if let library = InstalledSources.library, let session = model.session {
+                            await shelfSource.load(session, library: library)
+                        }
+                    }
+                    .onReceive(NotificationCenter.default.publisher(for: .parkHomeSiteVisibilityChanged)) { _ in
+                        shelfSource.select(nil)
+                        shelfSource.revision += 1
+                    }
+                    .onReceive(NotificationCenter.default.publisher(for: .parkSiteOrderChanged)) { _ in
+                        shelfSource.revision += 1
+                    }
                 } else if index == 2 && downloadMode == "grid", let session = model.session {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 12) {
@@ -3424,6 +3450,8 @@ private struct AppleSettingsForm<Content: View>: View {
 
 @MainActor private struct AppleSettingsPanel: View {
     @ObservedObject var access: LibraryAccess
+    @AppStorage("siteDoh") private var siteDoh = ""
+    @State private var dohDraft = ""
     @AppStorage("siteDnsFallback") private var siteDnsFallback = false
     let section: AppleSettingsSection
     let session: ProgressSession?
@@ -3449,6 +3477,145 @@ private struct AppleSettingsForm<Content: View>: View {
     ]
 
 
+    @ViewBuilder private var appearanceSettings: some View {
+        Section(header: Text(access.tr("外观"))) {
+            Picker(access.tr("主题"), selection: Binding(get: { access.privacy?.themeMode ?? 0 }, set: { mode in
+                Task { await access.updatePreference("themeMode", json: String(mode)) }
+            })) {
+                Text(access.tr("跟随系统")).tag(0); Text(access.tr("浅色")).tag(1); Text(access.tr("深色")).tag(2)
+            }.pickerStyle(.menu).accessibilityIdentifier("settings-theme")
+            Picker(access.tr("强调色"), selection: Binding(get: { access.privacy?.seedColor ?? 0 }, set: { selected in
+                Task { await access.updatePreference("seedColor", json: String(selected)) }
+            })) {
+                Text(access.tr("跟随系统")).tag(UInt32(0))
+                if let saved = access.privacy?.seedColor, saved != 0, !accents.contains(where: { $0.0 == saved }) {
+                    Text(access.tr("当前")).tag(saved)
+                }
+                ForEach(accents, id: \.0) { color, name in
+                    Label { Text(access.tr(name)) } icon: { Circle().fill(Color(parkRGB: color)).frame(width: 12,height: 12) }
+                        .tag(color)
+                }
+            }.pickerStyle(.menu).accessibilityIdentifier("settings-accent")
+        }
+        Section(header: Text(access.tr("语言"))) {
+            Picker(access.tr("界面语言"), selection: Binding(
+                get: { access.privacy?.language.flatMap { $0 == "system" ? nil : $0 } ?? "" },
+                set: { value in
+                    guard let encoded = try? JSONEncoder().encode(value) else { return }
+                    Task { await access.updatePreference("language", json: String(decoding: encoded, as: UTF8.self)) }
+                }
+            )) {
+                Text(access.tr("跟随系统")).tag("")
+                Text("简体中文").tag("zh-Hans")
+                Text("繁體中文").tag("zh-Hant")
+                Text("English").tag("en")
+                Text("日本語").tag("ja")
+                Text("한국어").tag("ko")
+                Text("Español").tag("es")
+                Text("Русский").tag("ru")
+                Text("العربية").tag("ar")
+            }.pickerStyle(.menu).accessibilityIdentifier("settings-language")
+        }
+        if let session { AppleDisplaySettings(session: session, tr: access.tr) }
+        Section(header: Text(access.tr("首页兴趣"))) {
+            ForEach(appleCategoryOptions) { option in
+                Toggle(access.tr(option.label), isOn: Binding(
+                    get: { categories.contains(option.id) },
+                    set: { enabled in
+                        var selected = categories
+                        if enabled { selected.insert(option.id) }
+                        else { selected.remove(option.id) }
+                        guard !selected.isEmpty,
+                              let data = try? JSONEncoder().encode(selected == allCategories ? [] : selected.sorted()) else { return }
+                        Task { await access.updatePreference("homeCategories", json: String(decoding: data, as: UTF8.self)) }
+                    }
+                )).disabled(categories.count == 1 && categories.contains(option.id))
+            }
+        }
+        #if os(macOS)
+        Section {
+            Button(access.tr("屏幕刷新率")) {
+                guard let panel = FileManager.default.urls(for: .preferencePanesDirectory, in: .systemDomainMask).first else {
+                    displaySettingsFailed = true
+                    return
+                }
+                displaySettingsFailed = !NSWorkspace.shared.open(panel.appendingPathComponent("Displays.prefPane"))
+            }
+            if displaySettingsFailed { Text(access.tr("无法打开链接")) }
+        }
+        #endif
+    }
+
+    @ViewBuilder private var dnsFields: some View {
+        let endpoint = dohDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let valid: Bool = validSiteDoh(endpoint: endpoint)
+        TextField("https://dns.google/dns-query", text: $dohDraft)
+            .disableAutocorrection(true)
+            .accessibilityLabel(Text(access.tr("自定义 DoH")))
+            #if os(iOS)
+            .textInputAutocapitalization(.never).keyboardType(.URL)
+            #endif
+            .onAppear { dohDraft = siteDoh }
+        Button(access.tr("自定义 DoH") + " · " + access.tr("保存")) {
+            if configureSiteDoh(endpoint: endpoint) { siteDoh = endpoint; dohDraft = endpoint }
+        }.disabled(!valid || endpoint == siteDoh)
+        Text(access.tr(valid ? "优先通过此服务解析站点和媒体域名，失败时不回退。留空恢复默认。" : "请输入有效的公网 HTTPS DoH 地址"))
+            .font(.footnote).foregroundColor(valid ? .secondary : .red)
+        Toggle(access.tr("备用 DNS"), isOn: $siteDnsFallback).disabled(!siteDoh.isEmpty)
+        Text(access.tr("原生请求解析失败时，通过 HTTPS 将站点或媒体域名发送给 Google。"))
+            .font(.footnote).foregroundStyle(.secondary)
+    }
+
+    @ViewBuilder private var networkSettings: some View {
+        Section(header: Text(access.tr("网络"))) {
+            Toggle(access.tr("启动时检查插件更新"), isOn: Binding(
+                get: { access.privacy?.autoSourceUpdates == true },
+                set: { enabled in Task { await access.updatePrivacy("autoSourceUpdates", enabled: enabled) } }
+            ))
+            SiteProxyField(access: access)
+            dnsFields
+            Picker(access.tr("省流量模式"), selection: Binding(
+                get: { access.privacy?.savingMode ?? .off },
+                set: { (mode: DataSavingMode) in
+                    Task { await access.updatePreference("dataSavingMode", json: "\"\(mode.rawValue)\"") }
+                })) {
+                Text(access.tr("关")).tag(DataSavingMode.off)
+                Text(access.tr("普通省流")).tag(DataSavingMode.standard)
+                Text(access.tr("超级省流")).tag(DataSavingMode.searchOnly)
+            }.pickerStyle(.menu).disabled(access.busy)
+        }
+    }
+
+    @ViewBuilder private var searchSettings: some View {
+        if let session, let library = InstalledSources.library {
+            AppleSearchSites(session: session, library: library, tr: access.tr)
+            Section {
+                Toggle(access.tr("在线搜索联想"), isOn: Binding(
+                    get: { access.privacy?.onlineSearchSuggestions == true },
+                    set: { enabled in
+                        Task { await access.updatePreference("onlineSearchSuggestions", json: String(enabled)) }
+                    }
+                )).disabled(access.busy)
+                Text(access.tr("开启后，输入中的关键词可能发送给多个站点。无痕模式下暂停。"))
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        Section(header: Text(access.tr("内容翻译"))) {
+            Button(access.tr("目标语言")) { searchTranslationSettings = true }
+            Toggle(access.tr("自动翻译搜索关键词"), isOn: Binding(get: { access.privacy?.autoTranslateSearch == true }, set: { active in
+                Task { await access.updatePreference("autoTranslateSearch", json: String(active)) }
+            }))
+            Text(access.tr("按站点语言补充译词，无痕模式下暂停")).font(.footnote).foregroundStyle(.secondary)
+            Toggle(access.tr("自动翻译可见内容"), isOn: Binding(get: { access.privacy?.autoTranslateContent == true }, set: { active in
+                Task { await access.updatePreference("autoTranslateContent", json: String(active)) }
+            }))
+            Text(access.tr("内置翻译会将所选标题、简介、标签、评论、正文、字幕、弹幕及搜索词发送至 Google 翻译。若遇限流或连接故障，相关文字会发送至微软翻译。命中当前语言词包的内容、账号凭据、Cookie 和阅读记录不会发送。")).font(.caption)
+        }
+        Section(header: Text(access.tr("官方标签翻译包"))) {
+            Button(access.tr("翻译包管理")) { dictionaries = true }
+        }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             if !hideHeader {
@@ -3456,72 +3623,7 @@ private struct AppleSettingsForm<Content: View>: View {
             }
             AppleSettingsForm {
             if section == .appearance {
-                Section(header: Text(access.tr("外观"))) {
-                    Picker(access.tr("主题"), selection: Binding(get: { access.privacy?.themeMode ?? 0 }, set: { mode in
-                        Task { await access.updatePreference("themeMode", json: String(mode)) }
-                    })) {
-                        Text(access.tr("跟随系统")).tag(0); Text(access.tr("浅色")).tag(1); Text(access.tr("深色")).tag(2)
-                    }.pickerStyle(.menu).accessibilityIdentifier("settings-theme")
-                    Picker(access.tr("强调色"), selection: Binding(get: { access.privacy?.seedColor ?? 0 }, set: { selected in
-                        Task { await access.updatePreference("seedColor", json: String(selected)) }
-                    })) {
-                        Text(access.tr("跟随系统")).tag(UInt32(0))
-                        if let saved = access.privacy?.seedColor, saved != 0, !accents.contains(where: { $0.0 == saved }) {
-                            Text(access.tr("当前")).tag(saved)
-                        }
-                        ForEach(accents, id: \.0) { color, name in
-                            Label { Text(access.tr(name)) } icon: { Circle().fill(Color(parkRGB: color)).frame(width: 12,height: 12) }
-                                .tag(color)
-                        }
-                    }.pickerStyle(.menu).accessibilityIdentifier("settings-accent")
-                }
-                Section(header: Text(access.tr("语言"))) {
-                    Picker(access.tr("界面语言"), selection: Binding(
-                        get: { access.privacy?.language.flatMap { $0 == "system" ? nil : $0 } ?? "" },
-                        set: { value in
-                            guard let encoded = try? JSONEncoder().encode(value) else { return }
-                            Task { await access.updatePreference("language", json: String(decoding: encoded, as: UTF8.self)) }
-                        }
-                    )) {
-                        Text(access.tr("跟随系统")).tag("")
-                        Text("简体中文").tag("zh-Hans")
-                        Text("繁體中文").tag("zh-Hant")
-                        Text("English").tag("en")
-                        Text("日本語").tag("ja")
-                        Text("한국어").tag("ko")
-                        Text("Español").tag("es")
-                        Text("Русский").tag("ru")
-                        Text("العربية").tag("ar")
-                    }.pickerStyle(.menu).accessibilityIdentifier("settings-language")
-                }
-                if let session { AppleDisplaySettings(session: session, tr: access.tr) }
-                Section(header: Text(access.tr("首页兴趣"))) {
-                    ForEach(appleCategoryOptions) { option in
-                        Toggle(access.tr(option.label), isOn: Binding(
-                            get: { categories.contains(option.id) },
-                            set: { enabled in
-                                var selected = categories
-                                if enabled { selected.insert(option.id) }
-                                else { selected.remove(option.id) }
-                                guard !selected.isEmpty,
-                                      let data = try? JSONEncoder().encode(selected == allCategories ? [] : selected.sorted()) else { return }
-                                Task { await access.updatePreference("homeCategories", json: String(decoding: data, as: UTF8.self)) }
-                            }
-                        )).disabled(categories.count == 1 && categories.contains(option.id))
-                    }
-                }
-                #if os(macOS)
-                Section {
-                    Button(access.tr("屏幕刷新率")) {
-                        guard let panel = FileManager.default.urls(for: .preferencePanesDirectory, in: .systemDomainMask).first else {
-                            displaySettingsFailed = true
-                            return
-                        }
-                        displaySettingsFailed = !NSWorkspace.shared.open(panel.appendingPathComponent("Displays.prefPane"))
-                    }
-                    if displaySettingsFailed { Text(access.tr("无法打开链接")) }
-                }
-                #endif
+                appearanceSettings
             }
             if section == .privacySecurity {
                 Section(header: Text(access.tr("隐私与安全"))) {
@@ -3577,25 +3679,7 @@ private struct AppleSettingsForm<Content: View>: View {
                 }
             }
             if section == .network {
-                Section(header: Text(access.tr("网络"))) {
-                    Toggle(access.tr("启动时检查插件更新"), isOn: Binding(
-                        get: { access.privacy?.autoSourceUpdates == true },
-                        set: { enabled in Task { await access.updatePrivacy("autoSourceUpdates", enabled: enabled) } }
-                    ))
-                    SiteProxyField(access: access)
-                    Toggle(access.tr("备用 DNS"), isOn: $siteDnsFallback)
-                    Text(access.tr("原生请求解析失败时，通过 HTTPS 将站点或媒体域名发送给 Google。"))
-                        .font(.footnote).foregroundStyle(.secondary)
-                    Picker(access.tr("省流量模式"), selection: Binding(
-                        get: { access.privacy?.savingMode ?? .off },
-                        set: { (mode: DataSavingMode) in
-                            Task { await access.updatePreference("dataSavingMode", json: "\"\(mode.rawValue)\"") }
-                        })) {
-                        Text(access.tr("关")).tag(DataSavingMode.off)
-                        Text(access.tr("普通省流")).tag(DataSavingMode.standard)
-                        Text(access.tr("超级省流")).tag(DataSavingMode.searchOnly)
-                    }.pickerStyle(.menu).disabled(access.busy)
-                }
+                networkSettings
             }
             if section == .reading, let session {
                 AppleReadingDefaults(session: session, tr: access.tr)
@@ -3619,29 +3703,7 @@ private struct AppleSettingsForm<Content: View>: View {
                 if scheduledBackupFailed { Text(access.tr("导出失败，请重试")) }
             }
             if section == .searchTranslation, session != nil, InstalledSources.library != nil {
-                if let session, let library = InstalledSources.library {
-                    AppleSearchSites(session: session, library: library, tr: access.tr)
-                    Section {
-                        Toggle(access.tr("在线搜索联想"), isOn: Binding(
-                            get: { access.privacy?.onlineSearchSuggestions == true },
-                            set: { enabled in
-                                Task { await access.updatePreference("onlineSearchSuggestions", json: String(enabled)) }
-                            }
-                        )).disabled(access.busy)
-                        Text(access.tr("开启后，输入中的关键词可能发送给多个站点。无痕模式下暂停。"))
-                            .font(.footnote).foregroundStyle(.secondary)
-                    }
-                }
-                Section(header: Text(access.tr("内容翻译"))) {
-                    Button(access.tr("目标语言")) { searchTranslationSettings = true }
-                    Toggle(access.tr("自动翻译可见内容"), isOn: Binding(get: { access.privacy?.autoTranslateContent == true }, set: { active in
-                        Task { await access.updatePreference("autoTranslateContent", json: String(active)) }
-                    }))
-                    Text(access.tr("内置翻译会将所选标题、简介、标签、评论、正文、字幕、弹幕及搜索词发送至 Google 翻译。若遇限流或连接故障，相关文字会发送至微软翻译。命中当前语言词包的内容、账号凭据、Cookie 和阅读记录不会发送。")).font(.caption)
-                }
-                Section(header: Text(access.tr("官方标签翻译包"))) {
-                    Button(access.tr("翻译包管理")) { dictionaries = true }
-                }
+                searchSettings
             }
             if section == .shortVideo, session != nil, InstalledSources.library != nil {
                 Section(header: Text(access.tr("短视频"))) {
@@ -3987,6 +4049,7 @@ private struct AppleSettingsForm<Content: View>: View {
 @MainActor private struct AppleDisplaySettings: View {
     let session: ProgressSession
     let tr: (String) -> String
+    @State private var preferLatest = false
     @AppStorage("previewColumns") private var previews = 0
     @StateObject private var edit = PreferenceEdit()
     @State private var columns = 3
@@ -4000,11 +4063,17 @@ private struct AppleSettingsForm<Content: View>: View {
                 ForEach(2...8, id: \.self) { Text(String($0)).tag($0) }
             }
             PreferenceFields(edit: edit, tr: tr, load: {
+                preferLatest = try await session.privacySettings().homePreferLatest == true
                 let layout = try await session.albumLayout()
                 columns = min(6, max(1, layout.albumColumns ?? 3))
                 collapsed = layout.albumCollapsed ?? false
                 shelf = try await session.shelfPreferences()
             }) {
+                Toggle(tr("优先最新"), isOn: edit.binding(preferLatest) { value in
+                    try await session.setPreference("homePreferLatest", json: String(value))
+                    preferLatest = value
+                    NotificationCenter.default.post(name: .parkSiteOrderChanged, object: nil)
+                })
                 Picker(tr("每行封面数"), selection: edit.binding(shelf.gridColumns) { value in
                     var next = shelf
                     next.gridColumns = value

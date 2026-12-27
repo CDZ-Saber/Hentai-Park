@@ -208,6 +208,10 @@ pub fn open(parent: &gtk::ApplicationWindow, app: Rc<App>) {
     preview.set_value(current_preview as f64);
     field_row(&appearance, &app.tr("每行预览数"), &preview);
 
+    let prefer_latest = gtk::CheckButton::with_label(&app.tr("优先最新"));
+    prefer_latest.set_active(app.pref("homePreferLatest") == true);
+    appearance.append(&prefer_latest);
+
     let interests = gtk::Expander::new(Some(&app.tr("首页兴趣")));
     let flow = gtk::FlowBox::builder()
         .selection_mode(gtk::SelectionMode::None)
@@ -500,14 +504,31 @@ pub fn open(parent: &gtk::ApplicationWindow, app: Rc<App>) {
     let proxy_note = gtk::Label::new(Some(&app.tr("填写主机:端口，留空跟随系统。重启应用后生效。")));
     proxy_note.set_wrap(true);
     network.append(&proxy_note);
+    let doh = gtk::Entry::new();
+    let saved_doh = crate::app::saved_doh();
+    doh.set_text(&saved_doh);
+    doh.set_placeholder_text(Some("https://dns.google/dns-query"));
+    stacked_row(&network, &app.tr("自定义 DoH"), &doh);
+    let hint = gtk::Label::new(Some(
+        &app.tr("优先通过此服务解析站点和媒体域名，失败时不回退。留空恢复默认。"),
+    ));
+    hint.set_wrap(true);
+    network.append(&hint);
     let dns = gtk::CheckButton::with_label(&app.tr("备用 DNS"));
     dns.set_active(app.pref_bool("siteDnsFallback"));
+    dns.set_sensitive(saved_doh.is_empty());
+    let fallback = dns.clone();
+    doh.connect_changed(move |field| fallback.set_sensitive(field.text().trim().is_empty()));
     network.append(&dns);
     let note = gtk::Label::new(Some(
         &app.tr("原生请求解析失败时，通过 HTTPS 将站点或媒体域名发送给 Google。"),
     ));
     note.set_wrap(true);
     network.append(&note);
+    let translate_search = gtk::CheckButton::with_label(&app.tr("自动翻译搜索关键词"));
+    translate_search.set_active(app.pref_bool("autoTranslateSearch"));
+    translate_search.set_tooltip_text(Some(&app.tr("按站点语言补充译词，无痕模式下暂停")));
+    network.append(&translate_search);
     let auto_translate = gtk::CheckButton::with_label(&app.tr("自动翻译可见内容"));
     auto_translate.set_active(app.pref_bool("autoTranslateContent"));
     network.append(&auto_translate);
@@ -567,6 +588,12 @@ pub fn open(parent: &gtk::ApplicationWindow, app: Rc<App>) {
                 lock_pin_confirmation.grab_focus();
                 return;
             }
+            let endpoint = doh.text().trim().to_owned();
+            if !park_ffi::valid_site_doh(endpoint.clone()) {
+                status.set_label(&app.tr("请输入有效的公网 HTTPS DoH 地址"));
+                doh.grab_focus();
+                return;
+            }
             let address = proxy.text().trim().to_owned();
             if crate::app::parse_proxy(&address).is_err() {
                 status.set_label(&app.tr("代理地址格式无效，请填写主机:端口"));
@@ -615,6 +642,10 @@ pub fn open(parent: &gtk::ApplicationWindow, app: Rc<App>) {
                 ),
                 ("autoDownloadNew".into(), json!(auto_new.is_active())),
                 ("siteDnsFallback".into(), json!(dns.is_active())),
+                (
+                    "autoTranslateSearch".into(),
+                    json!(translate_search.is_active()),
+                ),
                 ("autoTranslateContent".into(), json!(auto_translate.is_active())),
             ];
             if categories
@@ -641,6 +672,9 @@ pub fn open(parent: &gtk::ApplicationWindow, app: Rc<App>) {
             }
             if i64::from(preview.value_as_int()) != current_preview {
                 prefs.push(("previewColumns".into(), json!(preview.value_as_int())));
+            }
+            if prefer_latest.is_active() != (app.pref("homePreferLatest") == true) {
+                prefs.push(("homePreferLatest".into(), json!(prefer_latest.is_active())));
             }
             let mut excluded = app.exclusions.borrow().clone();
             let mut sites_changed = false;
@@ -698,6 +732,8 @@ pub fn open(parent: &gtk::ApplicationWindow, app: Rc<App>) {
                         .map_err(|_| "操作失败，请重试")?;
                     park_storage::backup::set_preferences(&root, prefs_for_disk.into_iter())
                         .map_err(|_| "操作失败，请重试")?;
+                    crate::app::save_doh(&endpoint).map_err(|_| "操作失败，请重试")?;
+                    park_ffi::configure_site_doh(endpoint);
                     if proxy_changed {
                         crate::app::save_proxy(&address).map_err(|_| "操作失败，请重试")?;
                     }

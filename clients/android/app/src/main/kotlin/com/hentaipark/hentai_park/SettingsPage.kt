@@ -218,6 +218,10 @@ internal fun SettingsPage(prefs: ReaderPreferences, section: String, appUpdateCh
                         save { prefs.changePreviewColumns(it) }
                     }
                     SettingsDivider()
+                    SettingsSwitch(prefs.tr("优先最新"), prefs.homePreferLatest, !saving) {
+                        save { prefs.setPreferLatest(it) }
+                    }
+                    SettingsDivider()
                     SettingsSwitch(prefs.tr("显示已收藏标记"), prefs.favoriteOptions["badgeFavorite"] == true, !saving) {
                         save { prefs.favoriteOption("badgeFavorite", it) }
                     }
@@ -329,6 +333,9 @@ internal fun SettingsPage(prefs: ReaderPreferences, section: String, appUpdateCh
             }
             "搜索与翻译" -> {
                 SettingsGroup(footer = prefs.tr(translationNotice)) {
+                    PrivacyChoice(prefs.tr("自动翻译搜索关键词"), prefs.tr("按站点语言补充译词，无痕模式下暂停"),
+                        prefs.autoTranslateSearch, !saving) { save { prefs.autoSearchTranslation(it) } }
+                    SettingsDivider()
                     PrivacyChoice(prefs.tr("自动翻译可见内容"), prefs.tr("标题、简介等远端文字按界面语言显示，原文保留"),
                         prefs.autoTranslate, !saving) { save { prefs.autoTranslation(it) } }
                     SettingsDivider()
@@ -721,7 +728,32 @@ internal fun NetworkSettingsFields(prefs:ReaderPreferences,enabled:Boolean,save:
         save { prefs.setDataSavingMode(it) }
     }
     SettingsDivider()
-    SettingsSwitch(prefs.tr("备用 DNS"), prefs.siteDnsFallback, enabled,
+    var doh by remember { mutableStateOf(AndroidSources.doh(context)) }
+    var editDoh by remember { mutableStateOf(false) }
+    SettingAction(prefs.tr("自定义 DoH"), doh.ifEmpty { prefs.tr("跟随系统") }, enabled) { editDoh = true }
+    if (editDoh) {
+        var draft by remember { mutableStateOf(doh) }
+        val value = draft.trim()
+        val valid = remember(value) { uniffi.park_ffi.validSiteDoh(value) }
+        AlertDialog(onDismissRequest = { if (enabled) editDoh = false },
+            title = { Text(prefs.tr("自定义 DoH")) },
+            text = {
+                OutlinedTextField(draft, { draft = it }, singleLine = true, enabled = enabled,
+                    isError = !valid, placeholder = { Text("https://dns.google/dns-query") },
+                    supportingText = { Text(prefs.tr(if (valid) "优先通过此服务解析站点和媒体域名，失败时不回退。留空恢复默认。"
+                        else "请输入有效的公网 HTTPS DoH 地址")) })
+            },
+            dismissButton = { TextButton(enabled = enabled, onClick = { editDoh = false }) { Text(prefs.tr("取消")) } },
+            confirmButton = { TextButton(enabled = enabled && valid, onClick = {
+                save {
+                    withContext(Dispatchers.IO) { AndroidSources.updateDoh(context, value) }
+                    doh = value
+                    editDoh = false
+                }
+            }) { Text(prefs.tr("保存")) } })
+    }
+    SettingsDivider()
+    SettingsSwitch(prefs.tr("备用 DNS"), prefs.siteDnsFallback, enabled && doh.isEmpty(),
         prefs.tr("原生请求解析失败时，通过 HTTPS 将站点或媒体域名发送给 Google。")) {
         save { prefs.updateSiteDns(it) }
     }
